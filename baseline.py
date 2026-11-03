@@ -43,10 +43,33 @@ EMBEDDERS = {
         "query": {"prompt_name": "query"},
     },
 }
+RERANKERS = {
+    "qwen4b": {
+        "name": "Qwen/Qwen3-Reranker-4B",
+        "load": {
+            "revision": "22e683669bc0f0bd69640a1354a6d0aebcfeede5",
+            "max_length": 2048,
+            "model_kwargs": {"dtype": "bfloat16"},
+        },
+        "batch_size": 8,
+    },
+    "eve": {
+        "name": "ysmeta/EVE-Rerank-1.0-Legal",
+        "load": {
+            "revision": "bcfdef2c7de2538953f800fdb6543f1cbf20dc9b",
+            "max_length": 512,
+        },
+        "batch_size": 64,
+    },
+}
 SEED = 42
 MAX_TOKENS = 16000
 TOP_K = 10
+RRF_K = 60
+BM25_DEPTH = 100
 MAX_DOC_CHARS = 3000
+BM25_TAGS = ("NNG", "NNP", "NR", "SN", "SL", "SH", "VV", "VA", "XR")
+LEGAL_TOKEN = re.compile(r"제\d+조(?:의\d+)?|\d{2,4}(?:헌[가-힣]{1,2}|[가-힣]{1,3})\d+")
 
 STATUTES = {
     "공법": ["헌법", "헌법재판소법", "행정기본법"],
@@ -147,9 +170,59 @@ def build_index(key):
         print(subject, kinds, vectors.shape, f"{time.time() - started:.0f}s", flush=True)
 
 
-def retrieve_all(items, k, key):
+def load_reranker(key):
+    from sentence_transformers import CrossEncoder
+    spec = RERANKERS[key]
+    return CrossEncoder(spec["name"], device="cuda", **spec["load"])
+
+
+def bm25_tokens(kiwi, text):
+    # Article and case numbers are kept whole because the tagger splits them apart.
+    tokens = LEGAL_TOKEN.findall(text)
+    tokens += [t.form.lower() for t in kiwi.tokenize(text) if t.tag in BM25_TAGS]
+    return tokens
+
+
+def load_bm25(subject, docs, kiwi):
+    """BM25 over case headnotes only, since statute retrieval did better without BM25."""
+    import bm25s
+    path = INDEXES / "bm25" / f"{subject}.json"
+    case_ids = [i for i, d in enumerate(docs) if d["kind"] == "case"]
+    if path.exists():
+        corpus = json.loads(path.read_text(encoding="utf-8"))
+    else:
+        corpus = [bm25_tokens(kiwi, docs[i]["text"]) for i in case_ids]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(corpus, ensure_ascii=False), encoding="utf-8")
+    bm25 = bm25s.BM25()
+    bm25.index(corpus, show_progress=False)
+    return bm25, np.array(case_ids)
+
+
+def rrf_fuse(rankings, k=RRF_K):
+    fused = {}
+    for ranking in rankings:
+        for rank, doc in enumerate(ranking, 1):
+            fused[int(doc)] = fused.get(int(doc), 0.0) + 1.0 / (k + rank)
+    return sorted(fused.items(), key=lambda kv: -kv[1])
+
+
+def rerank_docs(model, spec, question, candidates):
+    pairs = [(question, d["text"][:MAX_DOC_CHARS]) for d in candidates]
+    scores = model.predict(pairs, batch_size=spec["batch_size"], show_progress_bar=False)
+    order = np.argsort(-np.asarray(scores, dtype=np.float64))
+    return [{**candidates[i], "score": float(scores[i])} for i in order]
+
+
+def retrieve_all(items, k, key, retrieval="dense", reranker=None, candidates=50):
     model = load_embedder(key)
     index = INDEXES / key
+    cross_encoder = load_reranker(reranker) if reranker else None
+    pool = candidates if reranker else k
+    kiwi = None
+    if retrieval == "hybrid":
+        from kiwipiepy import Kiwi
+        kiwi = Kiwi()
     for subject in STATUTES:
         subset = [it for it in items if it["subject"] == subject]
         if not subset:
@@ -160,9 +233,19 @@ def retrieve_all(items, k, key):
         queries = encode(model, [it["question"] for it in subset],
                          batch_size=16, **EMBEDDERS[key]["query"])
         scores = queries @ vectors.T
+        bm25, case_ids = load_bm25(subject, docs, kiwi) if retrieval == "hybrid" else (None, None)
         for it, row in zip(subset, scores):
-            top = np.argsort(-row)[:k]
-            it["retrieved"] = [{**docs[i], "score": float(row[i])} for i in top]
+            if retrieval == "hybrid":
+                dense = np.argsort(-row)[:BM25_DEPTH]
+                hits, _ = bm25.retrieve([bm25_tokens(kiwi, it["question"])], k=BM25_DEPTH,
+                                        show_progress=False)
+                ranked = rrf_fuse([dense, case_ids[hits[0]]])[:pool]
+            else:
+                ranked = [(int(i), float(row[i])) for i in np.argsort(-row)[:pool]]
+            found = [{**docs[i], "score": score} for i, score in ranked]
+            if cross_encoder:
+                found = rerank_docs(cross_encoder, RERANKERS[reranker], it["question"], found)[:k]
+            it["retrieved"] = found
 
 
 def format_context(retrieved):
@@ -208,13 +291,19 @@ def complete(client, prompt):
     raise RuntimeError(f"completion failed: {str(error)[:300]}")
 
 
-def run(mode, years, limit, workers, key, tag):
+def run(mode, years, limit, workers, key, tag, retrieval="dense", reranker=None, candidates=50):
     load_dotenv(ROOT / ".env")
     items = load_exam(years)
     if limit:
         items = items[:limit]
     RUNS.mkdir(exist_ok=True)
-    name = (mode if mode == "b0" else f"{mode}_{key}") + (f"_{tag}" if tag else "")
+    name = mode if mode == "b0" else f"{mode}_{key}"
+    if retrieval != "dense":
+        name += f"_{retrieval}"
+    if reranker:
+        name += f"_{reranker}{candidates}"
+    if tag:
+        name += f"_{tag}"
     path = RUNS / f"{name}_{'_'.join(map(str, years))}.jsonl"
     done = set()
     if path.exists():
@@ -222,7 +311,7 @@ def run(mode, years, limit, workers, key, tag):
             done = {json.loads(line)["id"] for line in f}
     todo = [it for it in items if it["id"] not in done]
     if mode == "b1" and todo:
-        retrieve_all(todo, TOP_K, key)
+        retrieve_all(todo, TOP_K, key, retrieval, reranker, candidates)
 
     client = httpx.Client(
         base_url="https://openrouter.ai/api/v1",
@@ -291,19 +380,23 @@ def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("index")
-    p.add_argument("--embedder", choices=EMBEDDERS, default="kanana")
+    p.add_argument("--embedder", choices=EMBEDDERS, default="arctic_ko")
     p = sub.add_parser("run")
     p.add_argument("--mode", choices=["b0", "b1"], required=True)
-    p.add_argument("--embedder", choices=EMBEDDERS, default="kanana")
+    p.add_argument("--embedder", choices=EMBEDDERS, default="arctic_ko")
     p.add_argument("--years", type=int, nargs="+", default=[2024, 2025, 2026])
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--workers", type=int, default=16)
     p.add_argument("--tag", default="", help="separates repeat runs of the same setting")
+    p.add_argument("--retrieval", choices=["dense", "hybrid"], default="dense")
+    p.add_argument("--reranker", choices=RERANKERS, default=None)
+    p.add_argument("--candidates", type=int, default=50)
     args = parser.parse_args()
     if args.command == "index":
         build_index(args.embedder)
     else:
-        run(args.mode, args.years, args.limit, args.workers, args.embedder, args.tag)
+        run(args.mode, args.years, args.limit, args.workers, args.embedder, args.tag,
+            args.retrieval, args.reranker, args.candidates)
 
 
 if __name__ == "__main__":
