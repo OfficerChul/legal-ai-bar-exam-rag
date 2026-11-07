@@ -412,7 +412,8 @@ def run(args):
     name = f"suhee_{args.embedder}_c{args.k_case}s{args.k_statute}"
     name += ("_hyb" if args.hybrid else "") + ("_rec" if args.recency else "") + ("_facts" if args.facts else "")
     name += (f"_rr{args.reranker}{args.candidates}" if args.reranker else "")
-    name += (f"_r{args.reasoning}" if args.reasoning else "") + (f"_{args.tag}" if args.tag else "")
+    name += (f"_r{args.reasoning}" if args.reasoning else "") + (f"_v{args.votes}" if args.votes > 1 else "")
+    name += (f"_{args.tag}" if args.tag else "")
     path = RUNS / f"{name}_{'_'.join(map(str, args.years))}.jsonl"
     done = set()
     if path.exists():
@@ -438,6 +439,8 @@ def run(args):
 
     def solve(it):
         prompt = PROMPT.format(context=format_context(it["retrieved"]), question=it["question"])
+        if args.votes > 1:
+            return solve_votes(it, prompt)
         for _ in range(3):
             data = complete(client, prompt, args.reasoning)
             choice = data["choices"][0]
@@ -457,6 +460,29 @@ def run(args):
         with lock, open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
+    def solve_votes(it, prompt):
+        from collections import Counter
+        preds, codes, usages, contents = [], [], [], []
+        for seed in range(1, args.votes + 1):
+            data = complete(client, prompt, args.reasoning, seed=seed, temperature=0.7)
+            message = data["choices"][0]["message"]
+            pred = B.parse_answer(message.get("content"))
+            if not pred:
+                continue
+            judg = parse_judgments(message.get("content"))
+            preds.append(pred); codes.append(combine(it["parsed"], judg) or pred)
+            usages.append(data.get("usage") or {}); contents.append(message.get("content"))
+        if not preds:
+            raise RuntimeError(f"{it['id']}: no parseable answer in {args.votes} votes")
+        usage = {k: sum(u.get(k, 0) for u in usages) for k in ("prompt_tokens", "completion_tokens", "cost")}
+        record = {**{k: it[k] for k in ("id", "year", "subject", "gold")},
+                  "pred": Counter(preds).most_common(1)[0][0], "pred_code": Counter(codes).most_common(1)[0][0],
+                  "votes": preds, "votes_code": codes, "n_statements": len(it["parsed"]["statements"]),
+                  "content": contents[0], "finish_reason": "stop", "usage": usage,
+                  "retrieved": [{k: d[k] for k in ("doc_id", "kind", "tags", "score")} for d in it["retrieved"]]}
+        with lock, open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
     failures = []
     with cf.ThreadPoolExecutor(args.workers) as pool:
         for future in cf.as_completed([pool.submit(solve, it) for it in todo]):
@@ -468,8 +494,8 @@ def run(args):
         raise SystemExit(1)
 
 
-def complete(client, prompt, reasoning):
-    body = {"model": B.MODEL, "seed": B.SEED, "temperature": 0, "max_tokens": B.MAX_TOKENS,
+def complete(client, prompt, reasoning, seed=B.SEED, temperature=0):
+    body = {"model": B.MODEL, "seed": seed, "temperature": temperature, "max_tokens": B.MAX_TOKENS,
             "messages": [{"role": "user", "content": prompt}], "usage": {"include": True}}
     if reasoning == "off":
         body["reasoning"] = {"enabled": False}
@@ -545,6 +571,7 @@ def main():
     p.add_argument("--reasoning", default="", help="off | low | medium | high (default: provider default)")
     p.add_argument("--reranker", default="", help="qwen06b | qwen4b | eve: rerank each statement's case candidates")
     p.add_argument("--candidates", type=int, default=20, help="candidates per statement fed to the reranker")
+    p.add_argument("--votes", type=int, default=1, help="self-consistency: k sampled answers, majority vote")
     p.add_argument("--tag", default="")
     p.add_argument("--dry-run", action="store_true", help="retrieve only; write prompts, no API calls")
     p = sub.add_parser("report"); p.add_argument("path")
