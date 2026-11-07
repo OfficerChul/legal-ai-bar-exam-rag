@@ -44,6 +44,11 @@ B.EMBEDDERS.update({
         "query": {"prompt_name": "query"},
     },
 })
+B.RERANKERS["qwen06b"] = {
+    "name": "Qwen/Qwen3-Reranker-0.6B",
+    "load": {"max_length": 2048, "model_kwargs": {"dtype": "bfloat16"}},
+    "batch_size": 16,
+}
 STATUTES = {
     "공법": ["헌법", "헌법재판소법", "행정기본법"],
     "형사법": ["형법", "형사소송법"],
@@ -224,6 +229,7 @@ def round_robin(rankings, n, exclude=()):
 
 def retrieve_all(items, args):
     model = B.load_embedder(args.embedder)
+    reranker = B.load_reranker(args.reranker) if args.reranker else None
     kiwi = None
     if args.hybrid:
         from kiwipiepy import Kiwi
@@ -264,6 +270,17 @@ def retrieve_all(items, args):
                 else:
                     rankings[tag] = [int(i) for i in dense]
             per = {t: rankings[t] for t in tags} or {"topic": rankings["topic"]}
+            if reranker is not None:
+                # rerank each statement's own candidate pool with (statement, chunk) pairs
+                spec = B.RERANKERS[args.reranker]
+                for qi, tag in enumerate(["topic"] + tags):
+                    if tag not in per:
+                        continue
+                    pool = per[tag][:args.candidates]
+                    pairs = [(texts[qi], cdocs[i]["text"][:B.MAX_DOC_CHARS]) for i in pool]
+                    scores = reranker.predict(pairs, batch_size=spec["batch_size"], show_progress_bar=False)
+                    order = np.argsort(-np.asarray(scores, dtype=np.float64))
+                    per[tag] = [pool[j] for j in order]
             if tags and args.topic_k:
                 per = {"topic": rankings["topic"][:args.topic_k], **per}
             cases = round_robin(per, args.k_case)
@@ -394,6 +411,7 @@ def run(args):
     RUNS.mkdir(exist_ok=True)
     name = f"suhee_{args.embedder}_c{args.k_case}s{args.k_statute}"
     name += ("_hyb" if args.hybrid else "") + ("_rec" if args.recency else "") + ("_facts" if args.facts else "")
+    name += (f"_rr{args.reranker}{args.candidates}" if args.reranker else "")
     name += (f"_r{args.reasoning}" if args.reasoning else "") + (f"_{args.tag}" if args.tag else "")
     path = RUNS / f"{name}_{'_'.join(map(str, args.years))}.jsonl"
     done = set()
@@ -525,6 +543,8 @@ def main():
     p.add_argument("--facts", action="store_true", help="prefix case facts to each statement query")
     p.add_argument("--recency", type=float, default=0.0, help="cosine boost for cases from 2020+")
     p.add_argument("--reasoning", default="", help="off | low | medium | high (default: provider default)")
+    p.add_argument("--reranker", default="", help="qwen06b | qwen4b | eve: rerank each statement's case candidates")
+    p.add_argument("--candidates", type=int, default=20, help="candidates per statement fed to the reranker")
     p.add_argument("--tag", default="")
     p.add_argument("--dry-run", action="store_true", help="retrieve only; write prompts, no API calls")
     p = sub.add_parser("report"); p.add_argument("path")
