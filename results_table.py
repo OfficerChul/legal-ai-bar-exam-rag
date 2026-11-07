@@ -53,9 +53,15 @@ def main():
     args = ap.parse_args()
     ref = load(args.ref) if Path(args.ref).exists() else None
     rows = []
-    for path in sorted(RUNS.glob("*_2024_2025_2026.jsonl")):
-        key = path.name.replace("_2024_2025_2026.jsonl", "")
-        df = load(path)
+    groups = {}
+    for path in sorted(RUNS.glob("*_2024_2025_2026*.jsonl")):
+        if ".dryrun" in path.name:
+            continue
+        key = path.name.split("_2024_2025_2026")[0]          # shards name_2024_2025_2026.s0.jsonl merge here
+        groups.setdefault(key, []).append(path)
+    for key, paths in groups.items():
+        path = paths[0]
+        df = pd.concat([load(p) for p in paths])
         usage = df["usage"].map(lambda u: u or {})
         subj = df.groupby("subject")["correct"].mean()
         row = {
@@ -68,7 +74,7 @@ def main():
             "prompt tok": usage.map(lambda u: u.get("prompt_tokens", 0)).mean(),
             "compl tok": usage.map(lambda u: u.get("completion_tokens", 0)).mean(),
         }
-        if ref is not None and path.name != Path(args.ref).name:
+        if ref is not None and key != Path(args.ref).name.split("_2024_2025_2026")[0]:
             w, l, p = mcnemar(ref, df)
             row["vs B1 (이김:짐)"] = f"{w}:{l}"
             row["p"] = p

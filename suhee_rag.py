@@ -43,7 +43,17 @@ B.EMBEDDERS.update({
         "load": {"model_kwargs": {"dtype": "bfloat16"}},
         "query": {"prompt_name": "query"},
     },
+    "qwen3emb4b": {
+        "name": "Qwen/Qwen3-Embedding-4B",
+        "load": {"model_kwargs": {"dtype": "bfloat16"}},
+        "query": {"prompt_name": "query"},
+    },
 })
+B.RERANKERS["qwen8b"] = {
+    "name": "Qwen/Qwen3-Reranker-8B",
+    "load": {"max_length": 2048, "model_kwargs": {"dtype": "bfloat16"}},
+    "batch_size": 8,
+}
 B.RERANKERS["qwen06b"] = {
     "name": "Qwen/Qwen3-Reranker-0.6B",
     "load": {"max_length": 2048, "model_kwargs": {"dtype": "bfloat16"}},
@@ -408,23 +418,39 @@ def run(args):
     items = B.load_exam(args.years)
     if args.limit:
         items = items[:args.limit]
+    shard = ""
+    if args.shard:
+        k, n = map(int, args.shard.split("/"))
+        items = items[k::n]
+        shard = f".s{k}"
     RUNS.mkdir(exist_ok=True)
     name = f"suhee_{args.embedder}_c{args.k_case}s{args.k_statute}"
     name += ("_hyb" if args.hybrid else "") + ("_rec" if args.recency else "") + ("_facts" if args.facts else "")
     name += (f"_rr{args.reranker}{args.candidates}" if args.reranker else "")
     name += (f"_r{args.reasoning}" if args.reasoning else "") + (f"_v{args.votes}" if args.votes > 1 else "")
     name += (f"_{args.tag}" if args.tag else "")
-    path = RUNS / f"{name}_{'_'.join(map(str, args.years))}.jsonl"
+    path = RUNS / f"{name}_{'_'.join(map(str, args.years))}{shard}.jsonl"
     done = set()
     if path.exists():
         with open(path, encoding="utf-8") as f:
             done = {json.loads(line)["id"] for line in f}
     todo = [it for it in items if it["id"] not in done]
     print(f"{path.name}: {len(todo)} to do", flush=True)
-    if todo:
+    if args.from_dryrun:
+        import glob
+        stored = {}
+        for fn in sorted(glob.glob(args.from_dryrun)):
+            with open(fn, encoding="utf-8") as f:
+                stored.update({r["id"]: r for r in map(json.loads, f)})
+        todo = [it for it in todo if it["id"] in stored]
+        print(f"{len(stored)} stored prompts, {len(todo)} to send", flush=True)
+        for it in todo:
+            r = stored[it["id"]]
+            it["parsed"], it["retrieved"], it["prompt"] = r["parsed"], r["retrieved"], r["prompt"]
+    elif todo:
         retrieve_all(todo, args)
     if args.dry_run:
-        out = RUNS / f"{name}_{'_'.join(map(str, args.years))}.dryrun.jsonl"
+        out = RUNS / f"{name}_{'_'.join(map(str, args.years))}{shard}.dryrun.jsonl"
         with open(out, "w", encoding="utf-8") as f:
             for it in todo:
                 ctx = format_context(it["retrieved"])
@@ -438,7 +464,7 @@ def run(args):
     lock = threading.Lock()
 
     def solve(it):
-        prompt = PROMPT.format(context=format_context(it["retrieved"]), question=it["question"])
+        prompt = it.get("prompt") or PROMPT.format(context=format_context(it["retrieved"]), question=it["question"])
         if args.votes > 1:
             return solve_votes(it, prompt)
         for _ in range(3):
@@ -456,7 +482,7 @@ def run(args):
                   "n_statements": len(it["parsed"]["statements"]),
                   "content": message.get("content"), "reasoning": message.get("reasoning"),
                   "finish_reason": choice.get("finish_reason"), "usage": data.get("usage"),
-                  "retrieved": [{k: d[k] for k in ("doc_id", "kind", "tags", "score")} for d in it["retrieved"]]}
+                  "retrieved": [{k: d.get(k) for k in ("doc_id", "kind", "tags", "score")} for d in it["retrieved"]]}
         with lock, open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
@@ -479,7 +505,7 @@ def run(args):
                   "pred": Counter(preds).most_common(1)[0][0], "pred_code": Counter(codes).most_common(1)[0][0],
                   "votes": preds, "votes_code": codes, "n_statements": len(it["parsed"]["statements"]),
                   "content": contents[0], "finish_reason": "stop", "usage": usage,
-                  "retrieved": [{k: d[k] for k in ("doc_id", "kind", "tags", "score")} for d in it["retrieved"]]}
+                  "retrieved": [{k: d.get(k) for k in ("doc_id", "kind", "tags", "score")} for d in it["retrieved"]]}
         with lock, open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
@@ -574,6 +600,8 @@ def main():
     p.add_argument("--votes", type=int, default=1, help="self-consistency: k sampled answers, majority vote")
     p.add_argument("--tag", default="")
     p.add_argument("--dry-run", action="store_true", help="retrieve only; write prompts, no API calls")
+    p.add_argument("--from-dryrun", default="", help="skip retrieval; send the prompts stored in these .dryrun.jsonl (glob)")
+    p.add_argument("--shard", default="", help="k/n: handle every n-th question starting at k (parallel GPU jobs)")
     p = sub.add_parser("report"); p.add_argument("path")
     p = sub.add_parser("compare"); p.add_argument("a"); p.add_argument("b")
     p = sub.add_parser("parse-check"); p.add_argument("--years", type=int, nargs="+", default=[2024, 2025, 2026])
