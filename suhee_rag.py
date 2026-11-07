@@ -241,7 +241,7 @@ def retrieve_all(items, args):
     model = B.load_embedder(args.embedder)
     reranker = B.load_reranker(args.reranker) if args.reranker else None
     kiwi = None
-    if args.hybrid:
+    if args.hybrid or args.bm25_only:
         from kiwipiepy import Kiwi
         kiwi = Kiwi()
     for subject in STATUTES:
@@ -255,13 +255,15 @@ def retrieve_all(items, args):
             years = np.array([d.get("year", 0) for d in cdocs])
             boost = np.where(years >= 2020, args.recency, 0.0).astype(np.float32)
         bm25 = None
-        if args.hybrid:
+        if args.hybrid or args.bm25_only:
             bm25, _ = load_bm25(args.embedder, subject, cdocs, kiwi)
         for it in subset:
             parsed = decompose(it["question"])
             it["parsed"] = parsed
             topic = (parsed["stem"] + " " + parsed["facts"]).strip()
-            tags = list(parsed["statements"])
+            tags = [] if args.whole_question else list(parsed["statements"])
+            if args.whole_question:
+                topic = it["question"]
             texts = [topic] + [parsed["statements"][t] for t in tags]
             if args.facts and parsed["facts"]:
                 texts = [topic] + [parsed["facts"] + " " + parsed["statements"][t] for t in tags]
@@ -271,9 +273,15 @@ def retrieve_all(items, args):
                 cs = cs + boost
             ss = qv @ svec.T
             rankings = {}
+            rng = np.random.default_rng(hash(it["id"]) % (2 ** 32))
             for qi, tag in enumerate(["topic"] + tags):
                 dense = np.argsort(-cs[qi])[:args.depth]
-                if bm25 is not None:
+                if args.random:
+                    rankings[tag] = [int(i) for i in rng.choice(len(cdocs), args.depth, replace=False)]
+                elif bm25 is not None and args.bm25_only:
+                    hits, _ = bm25.retrieve([B.bm25_tokens(kiwi, texts[qi])], k=args.depth, show_progress=False)
+                    rankings[tag] = [int(i) for i in hits[0]]
+                elif bm25 is not None:
                     hits, _ = bm25.retrieve([B.bm25_tokens(kiwi, texts[qi])], k=args.depth, show_progress=False)
                     fused = B.rrf_fuse([dense, hits[0]])[:args.depth]
                     rankings[tag] = [i for i, _ in fused]
@@ -293,10 +301,10 @@ def retrieve_all(items, args):
                     per[tag] = [pool[j] for j in order]
             if tags and args.topic_k:
                 per = {"topic": rankings["topic"][:args.topic_k], **per}
-            cases = round_robin(per, args.k_case)
+            cases = [] if args.no_cases else round_robin(per, args.k_case)
             # statutes: cited articles first, then dense per statement
             cited = []
-            for law, art in cited_articles(it["question"], subject):
+            for law, art in ([] if args.no_cite else cited_articles(it["question"], subject)):
                 if (law, art) in art_index:
                     cited.append((art_index[(law, art)], "인용"))
             srank = {t: [int(i) for i in np.argsort(-ss[qi])[:3]] for qi, t in enumerate(["topic"] + tags)}
@@ -304,6 +312,8 @@ def retrieve_all(items, args):
                 srank = {t: srank[t] for t in tags}
             statutes = cited[:args.k_statute] + round_robin(srank, max(0, args.k_statute - len(cited)),
                                                              exclude=[i for i, _ in cited])
+            if args.no_statutes:
+                statutes = []
             found = defaultdict(list)
             for i, tag in cases:
                 found[("case", i)].append(tag)
@@ -426,6 +436,8 @@ def run(args):
     RUNS.mkdir(exist_ok=True)
     name = f"suhee_{args.embedder}_c{args.k_case}s{args.k_statute}"
     name += ("_hyb" if args.hybrid else "") + ("_rec" if args.recency else "") + ("_facts" if args.facts else "")
+    for flag in ("whole_question", "no_statutes", "no_cases", "no_cite", "bm25_only", "random"):
+        name += f"_{flag.replace('_', '')}" if getattr(args, flag) else ""
     name += (f"_rr{args.reranker}{args.candidates}" if args.reranker else "")
     name += (f"_r{args.reasoning}" if args.reasoning else "") + (f"_v{args.votes}" if args.votes > 1 else "")
     name += (f"_{args.tag}" if args.tag else "")
@@ -598,6 +610,12 @@ def main():
     p.add_argument("--reranker", default="", help="qwen06b | qwen4b | eve: rerank each statement's case candidates")
     p.add_argument("--candidates", type=int, default=20, help="candidates per statement fed to the reranker")
     p.add_argument("--votes", type=int, default=1, help="self-consistency: k sampled answers, majority vote")
+    p.add_argument("--whole-question", action="store_true", help="ablation: one query per question (no statement split)")
+    p.add_argument("--no-statutes", action="store_true", help="ablation: cases only")
+    p.add_argument("--no-cases", action="store_true", help="ablation: statutes only")
+    p.add_argument("--no-cite", action="store_true", help="ablation: disable the 「법」 제N조 citation router")
+    p.add_argument("--bm25-only", action="store_true", help="ablation: BM25 instead of dense for cases")
+    p.add_argument("--random", action="store_true", help="negative control: random case chunks")
     p.add_argument("--tag", default="")
     p.add_argument("--dry-run", action="store_true", help="retrieve only; write prompts, no API calls")
     p.add_argument("--from-dryrun", default="", help="skip retrieval; send the prompts stored in these .dryrun.jsonl (glob)")
