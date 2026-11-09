@@ -3,7 +3,7 @@
   python src/report.py                    # 저장된 결과(results/final)로
   python src/report.py --dir outputs      # 다시 돌린 결과(outputs)로
 
-1) 단계별 정확도: 전체 / 과목별 / dev(2024~25) / test(2026) / 직전 단계 대비 고침:망침(McNemar p) / 추가 비용
+1) 단계별 정확도: 전체 / 과목별 / dev(2024–25) / test(2026) / 직전 단계 대비 고침:망침(McNemar p) / 추가 비용
 2) 4단계 다수결 분석: 5표가 얼마나 일치했는지와 그때의 정확도
 3) 1단계 추론 길이 4분위별 정확도: 4단계가 '헷갈린 문항'을 고르는 근거
 """
@@ -87,7 +87,7 @@ def main():
         subj = " / ".join(f"{pct([r for r in rs if r['subject'] == s]):.1f}" for s in SUBJECTS)
         dev = [r for r in rs if r["id"].startswith(("2024", "2025"))]
         test = [r for r in rs if r["id"].startswith("2026")]
-        if prev and i >= 2:  # 2~4단계는 바로 앞 단계와 비교
+        if prev and i >= 2:  # 2–4단계는 바로 앞 단계와 비교
             fix = sum(r["correct"] and not prev[k]["correct"] for k, r in by.items())
             brk = sum(not r["correct"] and prev[k]["correct"] for k, r in by.items())
             vs = f"{fix} : {brk} (p={mcnemar_p(fix, brk):.2f})"
@@ -99,7 +99,7 @@ def main():
                      f"{pct(dev):.2f}", f"{pct(test):.2f}", vs, f"${c:.2f}"))
         prev = by
     table(["단계", "정확도 (맞힌 수)", "공법 / 형사법 / 민사법", "dev", "test", "직전 단계 대비 고침 : 망침", "추가 비용"], rows)
-    print(f"최종 시스템 1회 비용 (1~4단계 합): ${total:.2f}  (쿼리 확장은 data/processed/expansions.jsonl 캐시를 써서 0)\n")
+    print(f"최종 시스템 1회 비용 (1–4단계 합): ${total:.2f}  (쿼리 확장은 data/processed/expansions.jsonl 캐시를 써서 0)\n")
 
     final = runs[-1][2]
     if final:
@@ -128,7 +128,7 @@ def main():
         for q in range(4):
             g = ordered[q * n // 4:(q + 1) * n // 4]
             rows.append((f"{q + 1}분위 ({['가장 짧음', '', '', '가장 긺'][q]})".replace(" ()", ""),
-                         f"{reasoning_tokens(g[0]):,} ~ {reasoning_tokens(g[-1]):,}", len(g), f"{pct(g):.1f}%"))
+                         f"{reasoning_tokens(g[0]):,}–{reasoning_tokens(g[-1]):,}", len(g), f"{pct(g):.1f}%"))
         table(["구간", "추론 토큰", "문항 수", "정확도"], rows)
         top = ordered[-round(n * 0.3):]
         print(f"4단계는 추론 토큰 상위 30% ({len(top)}문항, {reasoning_tokens(top[0]):,}토큰 이상)를 다시 푼다. "
