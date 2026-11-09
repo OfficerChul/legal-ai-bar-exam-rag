@@ -24,7 +24,7 @@ class CrossEncoderReranker:
         import torch
         from sentence_transformers import CrossEncoder
 
-        self.model = CrossEncoder(CROSS_ENCODERS[name], max_length=max_len)
+        self.model = CrossEncoder(CROSS_ENCODERS.get(name, name), max_length=max_len)  # 별칭 또는 Hugging Face id
         if torch.cuda.is_available():
             self.model.model.half()
         self.batch_size = batch_size

@@ -1,6 +1,7 @@
 """실행 결과(outputs/*.jsonl) 중 보고서에 쓰는 것만 골라 results/ 에 .jsonl.gz로 압축해 넣는다.
 
-  python tools/pack_results.py <outputs 폴더>      # 예: Drive에서 받은 legalRAG/outputs 폴더
+  python tools/pack_results.py <outputs 폴더>                 # 아래 목록 전체
+  python tools/pack_results.py outputs <실행 이름> [...]       # 새 실험만 results/ablation에 추가
 
 없는 파일은 건너뛰고 목록만 알려 준다. 같은 이름이 이미 있으면 덮어쓴다.
 """
@@ -48,11 +49,13 @@ ABLATION = [
 
 
 def main():
-    if len(sys.argv) != 2:
+    if len(sys.argv) < 2:
         raise SystemExit(__doc__)
     src = Path(sys.argv[1])
+    extra = [n.removesuffix(".jsonl") for n in sys.argv[2:]]
+    groups = (("ablation", extra),) if extra else (("final", FINAL), ("ablation", ABLATION))
     packed, missing = 0, []
-    for group, names in (("final", FINAL), ("ablation", ABLATION)):
+    for group, names in groups:
         out_dir = ROOT / "results" / group
         out_dir.mkdir(parents=True, exist_ok=True)
         for name in names:

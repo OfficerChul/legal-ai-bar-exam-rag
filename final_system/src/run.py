@@ -75,8 +75,8 @@ def auto_name(a):
     if not a.retrievers:
         return "b0"
     parts = [a.retrievers.replace(",", "+")]
-    if a.reranker:
-        parts.append(f"rr-{a.reranker}" + (f"-pool{a.rerank_pool}" if a.rerank_pool else ""))
+    if a.reranker:  # Hugging Face id(예: BAAI/bge-reranker-v2-m3)는 마지막 부분만 이름에 쓴다
+        parts.append(f"rr-{a.reranker.split('/')[-1]}" + (f"-pool{a.rerank_pool}" if a.rerank_pool else ""))
     if a.item_reranker:  # 예: ysmeta/EVE-Rerank-1.0-Legal → irr-eve30
         alias = a.item_reranker if "/" not in a.item_reranker else a.item_reranker.split("/")[-1].split("-")[0].lower()
         parts.append(f"irr-{alias}{a.item_cand}")
@@ -103,7 +103,8 @@ def auto_name(a):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--retrievers", default="", help="쉼표 구분: bm25, kure, bge-m3, arctic-ko, kanana, qwen3-0.6b, qwen3-4b, e5-inst (비우면 B0)")
-    p.add_argument("--reranker", default=None, help="bge-v2-m3, bge-v2-m3-ko, qwen3-0.6b, qwen3-4b")
+    p.add_argument("--reranker", default=None,
+                   help="bge-v2-m3, bge-v2-m3-ko, qwen3-0.6b, qwen3-4b 또는 Hugging Face cross-encoder id (입력 512토큰)")
     p.add_argument("--cand", type=int, default=50, help="검색기별 후보 수 (리랭커 입력)")
     p.add_argument("--rerank-pool", type=int, default=0,
                    help="리랭커를 문제당 1회만: 쿼리별 후보를 모아 문제 전체 기준으로 점수 매겨 상위 N개 (0=쿼리마다 리랭크)")

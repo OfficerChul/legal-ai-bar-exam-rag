@@ -45,13 +45,21 @@ def main():
     p.add_argument("--base", default="b0")
     p.add_argument("--md", action="store_true")
     p.add_argument("--years", default="", help="쉼표 구분 연도만 집계 (예: 2024,2025). 비우면 전체")
-    p.add_argument("--dir", default="outputs", help="결과 폴더 (기본 outputs, 저장된 결과는 results/final, results/ablation)")
+    p.add_argument("--dir", default="outputs",
+                   help="결과 폴더, 쉼표로 여러 개 (예: outputs,results/final,results/ablation). 같은 이름이면 앞 폴더 우선")
+    p.add_argument("--runs", default="", help="쉼표 구분: 이 실행들만 표에 넣는다 (기준 실행은 항상 포함)")
     args = p.parse_args()
 
-    folder = ROOT / args.dir
-    files = sorted([*folder.glob("*.jsonl"), *folder.glob("*.jsonl.gz")])
-    runs = {run_name(f): load(f) for f in files
-            if not run_name(f).endswith((".retrieval", ".partial", ".samples")) and not run_name(f).startswith("smoke")}
+    keep = set(args.runs.split(",")) | {args.base} if args.runs else None
+    runs = {}
+    for d in args.dir.split(","):
+        folder = ROOT / d.strip()
+        for f in sorted([*folder.glob("*.jsonl"), *folder.glob("*.jsonl.gz")]):
+            name = run_name(f)
+            if (name in runs or name.endswith((".retrieval", ".partial", ".samples")) or name.startswith("smoke")
+                    or (keep and name not in keep)):
+                continue
+            runs[name] = load(f)
     runs = {k: v for k, v in runs.items() if len(v) == 450} or runs  # 전체 실행만 비교 (없으면 전부)
     if args.years:
         years = tuple(args.years.split(","))

@@ -9,6 +9,8 @@
 
 설정은 dev 기준으로 골랐다. 같은 설정을 다시 돌리면 정확도가 약 ±2%p 변하며, 위 수치는 `results/final`에 저장된 실행 결과다.
 
+임베딩·리랭커·프롬프트·코퍼스를 바꿔 실험하는 방법은 [EXPERIMENTS.md](EXPERIMENTS.md)에 있다.
+
 ![accuracy](docs/accuracy_progression.png)
 
 ## Pipeline
@@ -119,6 +121,7 @@ python src/verify.py --dir results/final --run bm25+arctic-ko_k10-ko4_opt_exp_se
 ## 구성
 
 ```
+EXPERIMENTS.md   실험 가이드 (코드 지도, 옵션, 임베딩·리랭커·프롬프트·코퍼스 교체, 평가)
 src/        prepare, retrieve(BM25), dense, pipeline(질의·RRF), llm(프롬프트·문서 선택·확장),
             run(1·2단계, ablation), sources(원문 매칭), factcheck(3단계), revote(4단계),
             report, compare, verify, diagnose, agent(문항 파싱)

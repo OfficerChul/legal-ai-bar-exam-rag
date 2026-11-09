@@ -20,6 +20,9 @@ INDEX_DIR = ROOT / "data" / "index"
 
 LEGAL_TASK = "Given a Korean bar exam question, retrieve relevant Korean statutes and court precedents"
 
+# 별칭: {"hf": 모델 id, "query_prompt": 쿼리 앞 문자열, "doc_prompt": 문서 앞 문자열, "max_len": 입력 토큰(기본 512),
+#        "batch_size", "bf16": L4·A100에서 BF16, "load": SentenceTransformer 추가 인자}
+# 문서 임베딩은 data/index/<별칭>_<max_len>_<문서 수>.npy에 캐시된다. 항목을 바꾸면 그 파일을 지울 것
 MODELS = {
     "kure": {"hf": "nlpai-lab/KURE-v1"},
     "bge-m3": {"hf": "BAAI/bge-m3"},
@@ -45,6 +48,7 @@ class DenseRetriever:
         cfg = MODELS[name]
         self.name, self.cfg = name, cfg
         batch_size = self.batch_size = cfg.get("batch_size", batch_size)
+        max_len = cfg.get("max_len", max_len)
         device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.model = SentenceTransformer(cfg["hf"], device=device, **cfg.get("load", {}))
         if device == "cuda":
@@ -61,7 +65,8 @@ class DenseRetriever:
             emb = np.load(path)
         else:
             # 길이순 정렬은 sentence-transformers가 내부에서 해 주므로 그대로 넘긴다
-            emb = self._encode([doc_text(d) for d in corpus], batch_size=batch_size, show_progress_bar=True)
+            emb = self._encode([doc_text(d) for d in corpus], batch_size=batch_size, show_progress_bar=True,
+                               prompt=cfg.get("doc_prompt"))  # 예: e5 계열 "passage: "
             np.save(path, emb)
 
         self.by_subject, self.statutes = {}, {}
