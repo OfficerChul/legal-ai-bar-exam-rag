@@ -118,7 +118,7 @@ def main():
         table(["표 분포 (최다-다음…)", "문항 수", "투표 전 정확도", "투표 후 정확도"], rows)
         fix = sum(r["correct"] and r["pre_vote_pred"] != r["answer"] for r in voted)
         brk = sum(not r["correct"] and r["pre_vote_pred"] == r["answer"] for r in voted)
-        print(f"고침 {fix} / 망침 {brk}. 동률(예: 2-2-1)이면 원래 답을 유지한다.\n")
+        print(f"고침 {fix} / 망침 {brk}. 동률(예: 2-2-1)이면 원래 답을 유지함.\n")
 
     s1 = runs[1][2]
     if s1:
@@ -131,7 +131,7 @@ def main():
                          f"{reasoning_tokens(g[0]):,}–{reasoning_tokens(g[-1]):,}", len(g), f"{pct(g):.1f}%"))
         table(["구간", "추론 토큰", "문항 수", "정확도"], rows)
         top = ordered[-round(n * 0.3):]
-        print(f"4단계는 추론 토큰 상위 30% ({len(top)}문항, {reasoning_tokens(top[0]):,}토큰 이상)를 다시 푼다. "
+        print(f"4단계는 추론 토큰 상위 30% ({len(top)}문항, {reasoning_tokens(top[0]):,}토큰 이상)를 다시 풂. "
               f"이 묶음의 1단계 정확도 {pct(top):.1f}%. (최종 4단계는 3단계 결과 기준으로 고르므로 대상이 조금 다를 수 있음)")
 
 
