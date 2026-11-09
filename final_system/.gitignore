@@ -1,0 +1,19 @@
+# API 키 — 절대 올리지 않는다
+.env
+
+# 다시 돌린 결과와 중간 파일 (보고용 결과는 results/에 압축해 둔다)
+outputs/
+근거검증_*.csv
+
+# 원본 데이터·캐시는 run_final.sh가 다시 만든다. 재현에 필요한 LLM 캐시 두 개만 올린다
+# (레포 루트 .gitignore의 'data/'를 이 폴더에서만 풀고 다시 좁힌다)
+!data/
+data/*
+!data/processed/
+data/processed/*
+!data/processed/expansions.jsonl
+!data/processed/item_sources.jsonl
+
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
