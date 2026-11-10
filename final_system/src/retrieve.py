@@ -50,7 +50,7 @@ def split_options(question):
     return [t for _, t in option_items(question)]
 
 
-CACHE = Path(__file__).resolve().parent.parent / "data" / "processed" / "bm25_tokens.pkl"
+CACHE_DIR = Path(__file__).resolve().parent.parent / "data" / "processed"
 
 
 class SparseBM25:
@@ -92,12 +92,15 @@ class SparseBM25:
 class BM25Retriever:
     def __init__(self, corpus):
         # 5만 건 형태소 분석은 수 분 걸리므로 첫 실행 때 토큰을 캐시한다 (corpus 바꾸면 pkl 삭제)
-        if CACHE.exists():
-            tokens = pickle.loads(CACHE.read_bytes())
+        # 변형 코퍼스(CORPUS=<태그>)는 id가 같아도 본문이 달라 bm25_tokens_<태그>_<본문 해시>.pkl로 따로 둔다
+        from corpus import cache_suffix
+        cache = CACHE_DIR / f"bm25_tokens{cache_suffix(corpus)}.pkl"
+        if cache.exists():
+            tokens = pickle.loads(cache.read_bytes())
         else:
             # 판시사항(쟁점)까지 색인에 포함 — ablation 후보
             tokens = {d["id"]: tokenize(f"{d['title']} {d['issue']} {d['text']}") for d in tqdm(corpus, desc="tokenize")}
-            CACHE.write_bytes(pickle.dumps(tokens))
+            cache.write_bytes(pickle.dumps(tokens))
         self.by_subject, self.statutes = {}, {}
         for subj in {d["subject"] for d in corpus}:
             docs = [d for d in corpus if d["subject"] == subj]

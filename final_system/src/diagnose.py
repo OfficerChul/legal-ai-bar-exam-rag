@@ -18,6 +18,7 @@ import re
 from pathlib import Path
 
 from agent import choose, parse
+from corpus import load_corpus
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "outputs"
@@ -82,7 +83,7 @@ def main():
 
     run = load(args.run)
     others = {n: r for n in args.others.split(",") if (r := load(n))}
-    corpus = {d["id"]: d for d in map(json.loads, open(ROOT / "data/processed/corpus.jsonl", encoding="utf-8"))}
+    corpus = {d["id"]: d for d in load_corpus()}
     norm = lambda s: re.sub(r"\s", "", s)
     case_title = {}
     for d in corpus.values():

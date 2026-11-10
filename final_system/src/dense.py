@@ -23,6 +23,7 @@ LEGAL_TASK = "Given a Korean bar exam question, retrieve relevant Korean statute
 # 별칭: {"hf": 모델 id, "query_prompt": 쿼리 앞 문자열, "doc_prompt": 문서 앞 문자열, "max_len": 입력 토큰(기본 512),
 #        "batch_size", "bf16": L4·A100에서 BF16, "load": SentenceTransformer 추가 인자}
 # 문서 임베딩은 data/index/<별칭>_<max_len>_<문서 수>.npy에 캐시된다. 항목을 바꾸면 그 파일을 지울 것
+# 변형 코퍼스(CORPUS=<태그>)는 문서 수가 같아도 본문이 달라 <문서 수>_<태그>_<본문 해시>.npy로 따로 둔다 (corpus.cache_suffix)
 MODELS = {
     "kure": {"hf": "nlpai-lab/KURE-v1"},
     "bge-m3": {"hf": "BAAI/bge-m3"},
@@ -41,7 +42,8 @@ def doc_text(d):
 
 
 class DenseRetriever:
-    def __init__(self, name, corpus, max_len=512, batch_size=32, device=None):
+    def __init__(self, name, corpus, max_len=512, batch_size=32, device=None, cache_key=None):
+        """cache_key: 문서 임베딩 캐시 이름 꼬리표. None이면 지금 코퍼스 기준 (corpus.cache_suffix)"""
         import torch
         from sentence_transformers import SentenceTransformer
 
@@ -60,7 +62,10 @@ class DenseRetriever:
         self.model.max_seq_length = max_len
 
         INDEX_DIR.mkdir(parents=True, exist_ok=True)
-        path = INDEX_DIR / f"{name}_{max_len}_{len(corpus)}.npy"
+        if cache_key is None:
+            from corpus import cache_suffix
+            cache_key = cache_suffix(corpus)
+        path = INDEX_DIR / f"{name}_{max_len}_{len(corpus)}{cache_key}.npy"
         if path.exists():
             emb = np.load(path)
         else:

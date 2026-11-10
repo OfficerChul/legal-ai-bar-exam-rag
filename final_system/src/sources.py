@@ -4,7 +4,7 @@
 지문마다 BM25 상위 문서들을 문장 단위로 쪼개, 지문과 글자 2-gram이 가장 많이 겹치는 원문 문장을 찾아 저장한다.
 run.py --rematch-from 이 이 파일을 읽어 '원문 vs 지문'의 달라진 표현을 프롬프트에 보여 준다.
 
-  python src/sources.py            → data/processed/item_sources.jsonl
+  python src/sources.py            → data/processed/item_sources.jsonl (CORPUS=<태그>면 item_sources_<태그>.jsonl)
 """
 import json
 import re
@@ -13,11 +13,12 @@ from pathlib import Path
 from tqdm import tqdm
 
 from agent import parse
+from corpus import item_sources_path, load_corpus
 from retrieve import BM25Retriever
 
 ROOT = Path(__file__).resolve().parent.parent
 PROC = ROOT / "data" / "processed"
-OUT = PROC / "item_sources.jsonl"
+OUT = item_sources_path()
 DEPTH = 100  # 지문당 BM25 상위 문서 수 (300까지 늘려도 찾는 원문이 거의 늘지 않았음)
 
 SPLIT = re.compile(r"(?<=다)\.\s*|(?<=함)\.\s*|\n|(?=\[\d+\])|(?=\s[가-하]\.\s)")
@@ -138,7 +139,7 @@ def attach_sources(question, ctx, src_items, by_id, th=0.7, first=False):
 
 
 def main():
-    corpus = [json.loads(l) for l in open(PROC / "corpus.jsonl", encoding="utf-8")]
+    corpus = load_corpus()
     exam = [json.loads(l) for l in open(PROC / "exam.jsonl", encoding="utf-8")]
     bm25 = BM25Retriever(corpus)
     cache = {}

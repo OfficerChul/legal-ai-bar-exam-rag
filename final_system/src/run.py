@@ -24,6 +24,7 @@ from pathlib import Path
 
 from tqdm import tqdm
 
+from corpus import check_from, load_corpus, name_prefix
 from llm import ask, expand, recheck_note, require_key, select_docs, source_note
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -163,7 +164,11 @@ def main():
     exam = load_jsonl(PROC / "exam.jsonl")
     if args.limit:
         exam = exam[: args.limit]
-    name = args.name or auto_name(args)
+    # CORPUS=<태그>면 c-<태그>_ 없이 준 이름에도 붙여서 같은 코퍼스 결과를 읽는다
+    args.rematch_from, args.route_from, args.recheck_from = (
+        check_from(n) for n in (args.rematch_from, args.route_from, args.recheck_from))
+    # 변형 코퍼스(CORPUS=<태그>)면 이름 앞에 c-<태그>_. --rematch-from 이름은 이전 결과 이름에 이미 붙어 있다
+    name = args.name or ("" if args.rematch_from else name_prefix()) + auto_name(args)
 
     # Colab이 끊겨 셀을 다시 돌려도 끝난 실험은 다시 돌리지 않는다 (시간·API 비용 절약)
     done = ROOT / "outputs" / (f"{name}.retrieval.jsonl" if args.retrieval_only else f"{name}.jsonl")
@@ -188,7 +193,7 @@ def main():
     if args.rematch_from or args.source_first or args.route_from:
         from sources import attach_sources, load_sources
         sources = load_sources()
-        by_id = {d["id"]: d for d in load_jsonl(PROC / "corpus.jsonl")}
+        by_id = {d["id"]: d for d in load_corpus()}
 
     # --route-from: 원문 문서(포함도 match_th 이상)가 1차 자료에 없던 문항만 다시 푼다. 정답 여부는 보지 않는다
     routed = None
@@ -212,7 +217,7 @@ def main():
                 from eval_rerank import CrossEncoder, Qwen3LastToken
                 item_rr = (Qwen3LastToken if args.item_reranker in QWEN3 else CrossEncoder)(
                     args.item_reranker, max_len=args.item_rerank_len, batch_size=4)
-        pipe = Pipeline(load_jsonl(PROC / "corpus.jsonl"), args.retrievers.split(","), args.reranker,
+        pipe = Pipeline(load_corpus(), args.retrievers.split(","), args.reranker,
                         args.cand, args.k, args.per_option, args.k_option, args.cite,
                         args.exp_cite, args.statute_k, args.rerank_pool,
                         item_reranker=item_rr, item_cand=args.item_cand)

@@ -301,7 +301,7 @@ python src/verify.py --dir results/final --run bm25+arctic-ko_k10-ko4_opt_exp_se
 
 ```
 EXPERIMENTS.md   실험 가이드 (코드 지도, 옵션 설명, 임베딩·리랭커·프롬프트·코퍼스 바꾸는 법, 평가)
-src/        prepare(데이터 변환), retrieve(BM25), dense(임베딩 검색), pipeline(검색어 구성·RRF),
+src/        prepare(데이터 변환, 변형 코퍼스 옵션), opinions(다수·법정의견만 남기기), corpus(CORPUS로 코퍼스 고르기), retrieve(BM25), dense(임베딩 검색), pipeline(검색어 구성·RRF),
             llm(프롬프트·자료 고르기·쿼리 확장), run(1·2단계, ablation 실행), sources(원문 찾기),
             factcheck(3단계), revote(4단계), report, compare, verify, diagnose, agent(문항 파싱)
             rerank, eval_rerank, reasons, reason_boost, item_vote: 채택하지 않은 실험

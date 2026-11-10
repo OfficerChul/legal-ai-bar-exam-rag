@@ -21,6 +21,7 @@ from pathlib import Path
 
 from tqdm import tqdm
 
+from corpus import check_from, load_corpus
 from llm import ask, require_key, source_note
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -65,10 +66,11 @@ def main():
     p.add_argument("--k-option", type=int, default=4)
     p.add_argument("--match-th", type=float, default=0.7)
     args = p.parse_args()
+    args.src = check_from(args.src)
     require_key()
 
     run = load_jsonl(ROOT / "outputs" / f"{args.src}.jsonl")
-    corpus = load_jsonl(PROC / "corpus.jsonl")
+    corpus = load_corpus()
     by_id = {d["id"]: d for d in corpus}
     picked = sorted(run, key=reasoning_tokens, reverse=True)[:round(len(run) * args.top)]
     print(f"추론 토큰 상위 {len(picked)}문항 다시 풀기 (그중 현재 오답 {sum(not r['correct'] for r in picked)}개, "

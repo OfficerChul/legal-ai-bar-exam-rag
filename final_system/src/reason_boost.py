@@ -23,6 +23,7 @@ from pathlib import Path
 
 from tqdm import tqdm
 
+from corpus import check_from, load_corpus
 from llm import ask, source_note
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -56,13 +57,14 @@ def main():
     p.add_argument("--match-th", type=float, default=0.7)
     p.add_argument("--dry-run", action="store_true", help="대상 수만 세고 끝냄 (API 호출 없음)")
     args = p.parse_args()
+    args.src = check_from(args.src)
 
     from agent import parse
     from verify import DOC_REF, blocks, check_item
     subjects = [s.strip() for s in args.subject.split(",") if s.strip()]
     assert all(s in SUBJECTS for s in subjects), f"과목은 {SUBJECTS} 중에서"
     run = load_jsonl(ROOT / "outputs" / f"{args.src}.jsonl")
-    corpus = load_jsonl(PROC / "corpus.jsonl")
+    corpus = load_corpus()
     by_id = {d["id"]: d for d in corpus}
     hits = {}
     for s in subjects:

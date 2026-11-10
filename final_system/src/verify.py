@@ -16,6 +16,7 @@ import re
 from pathlib import Path
 
 from agent import parse
+from corpus import load_corpus
 from diagnose import gold_truth
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -75,7 +76,7 @@ def main():
     args = p.parse_args()
 
     import gzip
-    corpus = {d["id"]: d for d in map(json.loads, open(ROOT / "data/processed/corpus.jsonl", encoding="utf-8"))}
+    corpus = {d["id"]: d for d in load_corpus()}
     path = ROOT / args.dir / f"{args.run}.jsonl"
     if not path.exists() and path.with_suffix(".jsonl.gz").exists():
         path = path.with_suffix(".jsonl.gz")

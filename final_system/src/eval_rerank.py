@@ -21,6 +21,7 @@ from pathlib import Path
 
 from tqdm import tqdm
 
+from corpus import item_sources_path, load_corpus
 from dense import doc_text
 from pipeline import Pipeline, rrf
 from rerank import CROSS_ENCODERS, LEGAL_INSTRUCT, QWEN3, Qwen3Reranker, VoyageReranker, is_voyage
@@ -107,7 +108,7 @@ def main():
     args = p.parse_args()
 
     exam = {it["id"]: it for it in load_jsonl(PROC / "exam.jsonl")}
-    src = {r["id"]: r["items"] for r in load_jsonl(PROC / "item_sources.jsonl")}
+    src = {r["id"]: r["items"] for r in load_jsonl(item_sources_path())}
     base_path = ROOT / "outputs" / f"{args.base}.jsonl"
     if base_path.exists():
         base = {r["id"]: r for r in load_jsonl(base_path)}
@@ -129,7 +130,7 @@ def main():
                    else miss_t + random.sample(rest, args.limit - len(miss_t)))
     print(f"점검 지문 {len(targets)}개 (그중 원문 문서가 1차 자료에 없던 지문 {sum(t[4] for t in targets)}개)")
 
-    pipe = Pipeline(load_jsonl(PROC / "corpus.jsonl"), ["bm25", "arctic-ko"], None, args.cand, 10, True, 4)
+    pipe = Pipeline(load_corpus(), ["bm25", "arctic-ko"], None, args.cand, 10, True, 4)
     for r in pipe.retrievers:
         if hasattr(r, "prefetch"):
             r.prefetch([t[2] for t in targets])

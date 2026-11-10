@@ -193,10 +193,24 @@ python src/compare.py --dir outputs,results/final,results/ablation --base bm25+a
 방법은 두 가지.
 
 - **모델에게 보여 줄 때만 빼기:** 지금은 `llm.build_prompt_aligned`가 반대·별개의견 부분 앞에 "【판례 결론 아님】"을 붙임(`llm.DISSENT`). 여기서 그 부분을 잘라 내면 검색은 그대로 두고 모델이 보는 텍스트만 바뀜. 캐시를 건드리지 않아 가장 빠름.
-- **검색 대상에서부터 빼기:** `prepare.py`의 `build_court_docs`에서 `text`를 가공한 뒤 `python src/prepare.py`를 다시 실행함. 의견 구분 표시는 `sources.OPINION` 정규식 참고. 이때는 아래 파일을 지워야 함.
-  - `data/processed/bm25_tokens.pkl`: BM25 토큰(다시 만드는 데 약 10분)
-  - `data/index/*.npy`: 문서 임베딩. 파일 이름에 문서 수만 들어가서, 수가 같으면 옛 임베딩을 그대로 씀
-  - `data/processed/item_sources.jsonl`: 2단계 원문 찾기 결과(없으면 자동으로 다시 만듦)
+- **검색 대상에서부터 빼기:** `prepare.py` 옵션으로 변형 코퍼스를 만들고, 실험할 때 `CORPUS=<태그>`로 고름. 처리 방식은 legalAI 레포의 `majority_only`·`majority_only_const`·`dedupe_const`·`const_reasons`와 같음(`src/opinions.py`는 그 레포에서 옮겨 옴).
+
+  | 옵션 | 하는 일 |
+  |---|---|
+  | `--majority-only 공법,형사법,민사법` | 고른 과목만 판례 요지에서 반대·별개·보충의견을 빼고 다수의견만 남김(의견 표시가 있는 전합 판결만 바뀜). 공법은 행정 판결 + 헌재 결정이며, 헌재 결정요지는 법정의견만 남김(주문과 맞는 의견 기준). `헌재`·`행정`을 따로 줄 수도 있음: `--majority-only 헌재`(태그 `maj-const`)는 헌재만, `행정`(태그 `maj-adm`)은 대법원 행정 판결만 |
+  | `--dedupe-const` | 선고일자와 이유가 같은 헌재 결정(병합 사건 등)은 하나만 남김. 결정요지가 있는 쪽 우선 |
+  | `--const-reasons` | 헌재 결정 이유의 법정의견 부분을 800자 이하 문단으로 잘라 검색 문서로 추가(`source` = `헌재/이유`, 결정요지가 있는 결정만) |
+
+  ```bash
+  python src/prepare.py --majority-only 공법,민사법 --dedupe-const   # → data/processed/corpus_maj-pub+civ_dedup.jsonl
+  CORPUS=maj-pub+civ_dedup python src/run.py $OPTS                   # → outputs/c-maj-pub+civ_dedup_<이름>.jsonl
+  CORPUS=maj-pub+civ_dedup ./run_final.sh                            # 1–4단계 전체
+  ```
+
+  - 기본 `corpus.jsonl`은 옵션 없이 실행할 때만 다시 쓰이고 내용도 전과 같음. `CORPUS`를 비우면 모든 것이 지금과 똑같음.
+  - 변형 코퍼스는 BM25 토큰(`bm25_tokens_<태그>_<해시>.pkl`), 문서 임베딩(`data/index/<모델>_512_<문서 수>_<태그>_<해시>.npy`), 2단계 원문 찾기(`item_sources_<태그>.jsonl`)를 따로 만듦. 해시는 본문 기준이라 `opinions.py`를 고치면 캐시가 저절로 새로 만들어짐. 지울 파일 없음.
+  - 결과 이름 앞에 `c-<태그>_`가 붙음. `factcheck.py`·`revote.py --from`이나 `run.py --route-from`에 다른 코퍼스의 결과를 주면 멈춤(문서 id가 겹쳐서 섞이면 오류 없이 다른 본문이 붙기 때문). `c-`로 시작하지 않는 이름을 주면 `c-<태그>_`를 자동으로 붙이므로 README의 `S1`을 그대로 써도 됨.
+  - 참고 수치(2026-11 데이터): 다수의견 필터로 바뀌는 판결 362건(형사 143건 포함), 법정의견 필터로 바뀌는 헌재 결정 1,531건. 중복 헌재 결정 39건은 모두 결정요지가 없는 쪽이라, 결정요지만 쓰는 지금 코퍼스에서는 `--dedupe-const`가 결과를 바꾸지 않음. `--const-reasons`는 이유 문단 약 7만 개를 더해 문서 임베딩 시간이 2배 이상 늘어남.
 
 ## 5. 1단계를 바꾼 뒤 2–4단계 얹기
 

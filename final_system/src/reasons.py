@@ -19,6 +19,8 @@ from pathlib import Path
 import numpy as np
 from tqdm import tqdm
 
+from corpus import item_sources_path
+
 ROOT = Path(__file__).resolve().parent.parent
 PROC = ROOT / "data" / "processed"
 RAW = ROOT / "data" / "legal-AI"
@@ -91,7 +93,7 @@ def main():
 
     from dense import DenseRetriever
     from retrieve import option_items
-    dr = DenseRetriever("arctic-ko", docs)  # 처음 한 번 임베딩, 이후 data/index의 캐시를 읽음
+    dr = DenseRetriever("arctic-ko", docs, cache_key="")  # 처음 한 번 임베딩, 이후 data/index의 캐시를 읽음 (코퍼스 변형과 무관)
     D, E = dr.by_subject[args.subject]
     exam = [it for it in load_jsonl(PROC / "exam.jsonl") if it["subject"] == args.subject]
     queries = [(it["id"], lab, text) for it in exam for lab, text in option_items(it["question"])]
@@ -115,7 +117,7 @@ def main():
     from agent import parse
     from diagnose import gold_truth
     from verify import blocks, check_item
-    src_sim = {r["id"]: r["items"] for r in load_jsonl(PROC / "item_sources.jsonl")}
+    src_sim = {r["id"]: r["items"] for r in load_jsonl(item_sources_path())}
     run = {r["id"]: r for r in load_jsonl(ROOT / "outputs" / f"{args.src}.jsonl")}
     top1 = lambda q, l: hits[q][l][0]["score"]
     known = [top1(q, l) for q, items in src_sim.items() if q in hits for l, s in items.items()

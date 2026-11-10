@@ -21,6 +21,7 @@ from pathlib import Path
 from tqdm import tqdm
 
 from agent import parse
+from corpus import check_from, item_sources_path, load_corpus
 from verify import DOC_REF, QUOTE, blocks, check_item, norm
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -115,12 +116,13 @@ def main():
     p.add_argument("--workers", type=int, default=32)
     p.add_argument("--dry-run", action="store_true", help="호출 없이 대상 지문 수만 센다")
     args = p.parse_args()
+    args.src = check_from(args.src)
     if not args.dry_run:
         from llm import require_key
         require_key()
 
-    by_id = {d["id"]: d for d in load_jsonl(PROC / "corpus.jsonl")}
-    src = {r["id"]: r["items"] for r in load_jsonl(PROC / "item_sources.jsonl")} if (PROC / "item_sources.jsonl").exists() else {}
+    by_id = {d["id"]: d for d in load_corpus()}
+    src = {r["id"]: r["items"] for r in load_jsonl(item_sources_path())} if item_sources_path().exists() else {}
     run = load_jsonl(ROOT / "outputs" / f"{args.src}.jsonl")
 
     jobs, info, kinds = [], {}, {}
