@@ -3,8 +3,16 @@
   bge-v2-m3     BAAI/bge-reranker-v2-m3          다국어 cross-encoder 기준선
   bge-v2-m3-ko  dragonkue/bge-reranker-v2-m3-ko  한국어 파인튜닝판
   qwen3-0.6b / qwen3-4b  Qwen/Qwen3-Reranker-*   yes/no 로짓 방식. 교철님 실험 최고 성능(4B)
+  rerank-3 / rerank-3-lite  MongoDB(Voyage AI) API   GPU 불필요, 입력 32K 토큰. 키: OPENROUTER_API_KEY 또는 VOYAGE_API_KEY
 """
-from dense import doc_text
+import hashlib
+import json
+import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from dense import INDEX_DIR, doc_text
 
 CROSS_ENCODERS = {
     "bge-v2-m3": "BAAI/bge-reranker-v2-m3",
@@ -75,5 +83,131 @@ class Qwen3Reranker:
         return out
 
 
+# MongoDB가 인수한 Voyage AI의 리랭커 API. 이름 끝에 -noinst를 붙이면 검색 지시문 없이 지문만 보낸다.
+VOYAGE = ("rerank-3", "rerank-3-lite", "rerank-2.5", "rerank-2.5-lite")
+VOYAGE_INSTRUCT = "변호사시험 지문의 정오를 판단하는 근거가 되는 판례나 법조문을 찾는다."
+
+
+def is_voyage(name):
+    return bool(name) and name.removesuffix("-noinst") in VOYAGE
+
+
+class VoyageReranker:
+    """MongoDB(Voyage AI) 리랭커 API. 점수는 (모델, 지시문, 검색어, 문서)마다 data/index/voyage_<이름>.jsonl에 캐시한다.
+    같은 후보를 다시 매기면 API를 부르지 않으므로 eval_rerank.py와 run.py가 점수를 나눠 쓰고, 끊겨도 이어서 돈다.
+
+    키 (먼저 있는 것을 쓴다):
+      VOYAGE_API_KEY      MongoDB Atlas > AI Model APIs의 키(al-로 시작) → ai.mongodb.com, Voyage 대시보드 키 → api.voyageai.com.
+                          모델마다 2억 토큰 무료지만, 결제 수단을 등록하지 않으면 분당 1만 토큰이라 후보 30개 요청(약 4만 토큰)도 못 보낸다.
+      OPENROUTER_API_KEY  답변 모델과 같은 OpenRouter 키 → openrouter.ai의 voyageai/<모델>. 무료 토큰 없이 사용량만큼 과금.
+    """
+
+    def __init__(self, name, workers=4):
+        self.name, self.model = name, name.removesuffix("-noinst")
+        if os.getenv("VOYAGE_API_KEY"):
+            self.key, self.via = os.getenv("VOYAGE_API_KEY"), "MongoDB"
+            base = os.getenv("VOYAGE_BASE_URL") or ("https://ai.mongodb.com/v1" if self.key.startswith("al-")
+                                                    else "https://api.voyageai.com/v1")
+            self.url, self.remote_model = base.rstrip("/") + "/rerank", self.model
+        elif os.getenv("OPENROUTER_API_KEY"):
+            self.key, self.via = os.getenv("OPENROUTER_API_KEY"), "OpenRouter"
+            self.url, self.remote_model = "https://openrouter.ai/api/v1/rerank", f"voyageai/{self.model}"
+        else:
+            raise SystemExit("리랭커 API 키가 없습니다. OPENROUTER_API_KEY(답변 모델과 같은 키) 또는 VOYAGE_API_KEY를 넣어 주세요")
+        self.instruct = "" if name.endswith("-noinst") else VOYAGE_INSTRUCT
+        self.workers, self.tokens, self.cost, self.recorded = workers, 0, 0.0, None
+        self.lock = threading.Lock()
+        INDEX_DIR.mkdir(parents=True, exist_ok=True)
+        self.cache_path = INDEX_DIR / f"voyage_{name}.jsonl"
+        self.cache = {}
+        if self.cache_path.exists():
+            with open(self.cache_path, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        r = json.loads(line)
+                        self.cache[r["k"]] = r["s"]
+                    except (ValueError, KeyError):  # 기록 중 끊겨 잘린 마지막 줄
+                        pass
+
+    def _query(self, query):
+        return f"{self.instruct}\n{query}" if self.instruct else query
+
+    def _key(self, query, text):
+        return hashlib.sha1(f"{self.model}\0{self._query(query)}\0{text}".encode("utf-8")).hexdigest()
+
+    def _call(self, query, texts):
+        import requests
+        body = {"query": self._query(query), "documents": texts, "model": self.remote_model}
+        if self.via == "MongoDB":
+            body["truncation"] = True
+        headers = {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"}
+        err = None
+        for attempt in range(8):
+            try:
+                r = requests.post(self.url, headers=headers, json=body, timeout=180)
+            except requests.RequestException as e:
+                err = e
+            else:
+                if r.status_code == 200:
+                    j = r.json()
+                    out = [None] * len(texts)
+                    for x in j.get("data") or j.get("results") or []:  # MongoDB는 data, OpenRouter는 results
+                        out[x["index"]] = x["relevance_score"]
+                    if None in out:
+                        raise RuntimeError(f"{self.via} 리랭커 응답에 빠진 문서가 있음: {str(j)[:300]}")
+                    u = j.get("usage") or {}
+                    with self.lock:
+                        self.tokens += u.get("total_tokens") or 0
+                        self.cost += u.get("cost") or 0
+                    return out
+                if r.status_code not in (429, 500, 502, 503, 504):  # 키 오류(401)·요청 오류(400)는 재시도해도 같음
+                    raise RuntimeError(f"{self.via} 리랭커 API {r.status_code}: {r.text[:300]}")
+                err = f"HTTP {r.status_code}"
+            time.sleep(min(60, 2 ** attempt))  # 분당 한도(429)에 걸리면 1, 2, 4, …초 기다렸다 다시
+        raise RuntimeError(f"{self.via} 리랭커 API 재시도 8회 실패 ({err})")
+
+    def _fill(self, query, docs):
+        texts = [doc_text(d) for d in docs]
+        keys = [self._key(query, t) for t in texts]
+        miss = {}  # 캐시에 없는 문서만 보낸다 (점수는 검색어-문서 쌍마다 따로 매겨져 일부만 보내도 같음)
+        for i, k in enumerate(keys):
+            if k not in self.cache:
+                miss.setdefault(k, i)
+        if miss:
+            idx = list(miss.values())
+            s = self._call(query, [texts[i] for i in idx])
+            with self.lock:
+                with open(self.cache_path, "a", encoding="utf-8") as f:
+                    for i, x in zip(idx, s):
+                        self.cache[keys[i]] = x
+                        f.write(json.dumps({"k": keys[i], "s": x}) + "\n")
+        return [self.cache[k] for k in keys]
+
+    def scores(self, query, docs):
+        if self.recorded is not None:  # 수집 단계: 필요한 (검색어, 후보)만 적어 두고 순서는 그대로
+            self.recorded.append((query, list(docs)))
+            return [0.0] * len(docs)
+        return self._fill(query, docs)
+
+    def start_recording(self):
+        self.recorded = []
+
+    def stop_recording(self):
+        jobs, self.recorded = self.recorded or [], None
+        return jobs
+
+    def prefetch(self, jobs):
+        """(검색어, 후보 문서) 목록의 점수를 병렬로 받아 캐시에 넣는다. 순서대로 부르면 문항 450개에 1시간 넘게 걸림."""
+        from tqdm import tqdm
+        todo = [(q, d) for q, d in jobs if any(self._key(q, doc_text(x)) not in self.cache for x in d)]
+        print(f"[{self.name}] 리랭크 요청 {len(jobs)}건 중 캐시에 없는 {len(todo)}건을 {self.via} API로 보냄", flush=True)
+        if todo:
+            with ThreadPoolExecutor(self.workers) as ex:
+                list(tqdm(ex.map(lambda j: self._fill(*j), todo), total=len(todo), desc=self.name))
+        print(f"[{self.name}] 이번에 쓴 토큰 {self.tokens:,}" + (f", 비용 ${self.cost:.4f}" if self.cost else ""), flush=True)
+
+
 def load_reranker(name):
+    if is_voyage(name):
+        return VoyageReranker(name)
     return Qwen3Reranker(name) if name in QWEN3 else CrossEncoderReranker(name)

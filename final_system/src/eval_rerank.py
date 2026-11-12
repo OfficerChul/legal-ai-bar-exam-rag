@@ -23,7 +23,7 @@ from tqdm import tqdm
 
 from dense import doc_text
 from pipeline import Pipeline, rrf
-from rerank import CROSS_ENCODERS, LEGAL_INSTRUCT, QWEN3, Qwen3Reranker
+from rerank import CROSS_ENCODERS, LEGAL_INSTRUCT, QWEN3, Qwen3Reranker, VoyageReranker, is_voyage
 from retrieve import option_items
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -90,7 +90,8 @@ class Qwen3LastToken(Qwen3Reranker):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--rerankers", default="qwen3-0.6b",
-                   help="쉼표 구분: bge-v2-m3, bge-v2-m3-ko, qwen3-0.6b, qwen3-4b 또는 Hugging Face cross-encoder id")
+                   help="쉼표 구분: bge-v2-m3, bge-v2-m3-ko, qwen3-0.6b, qwen3-4b, Hugging Face cross-encoder id "
+                        "또는 MongoDB API rerank-3, rerank-3-lite (끝에 -noinst를 붙이면 검색 지시문 없이)")
     p.add_argument("--cand", type=int, default=50, help="지문별 리랭크 후보 수 (run.py --cand와 같게)")
     p.add_argument("--th", type=float, default=0.7, help="원문 문장으로 인정할 최소 포함도")
     p.add_argument("--limit", type=int, default=0,
@@ -107,7 +108,13 @@ def main():
 
     exam = {it["id"]: it for it in load_jsonl(PROC / "exam.jsonl")}
     src = {r["id"]: r["items"] for r in load_jsonl(PROC / "item_sources.jsonl")}
-    base = {r["id"]: r for r in load_jsonl(ROOT / "outputs" / f"{args.base}.jsonl")}
+    base_path = ROOT / "outputs" / f"{args.base}.jsonl"
+    if base_path.exists():
+        base = {r["id"]: r for r in load_jsonl(base_path)}
+    else:  # 레포에 저장된 결과(results/final/*.jsonl.gz)
+        import gzip
+        with gzip.open(ROOT / "results" / "final" / f"{args.base}.jsonl.gz", "rt", encoding="utf-8") as f:
+            base = {r["id"]: r for r in map(json.loads, f)}
     targets = []  # (문항, 라벨, 지문, 원문 문서 id, 1차 자료에 원문 문서가 없었는지)
     for qid, items in src.items():
         texts = dict(option_items(exam[qid]["question"]))
@@ -150,6 +157,7 @@ def main():
         return f"{100 * sum(r is not None and r < k for r in sel) / max(1, len(sel)):.1f}%"
 
     out_path = ROOT / "outputs" / "rerank_eval.json"
+    out_path.parent.mkdir(exist_ok=True)
 
     def report(ranks):
         print(f"\n원문 문서가 지문별 자료 상위 k위 안에 든 비율 (후보 {args.cand}개 안에 든 비율이 리랭커의 상한, "
@@ -164,7 +172,7 @@ def main():
     ranks = {"RRF (지금)": [rank(c, t[3]) for c, t in zip(cands, targets)]}
     names = args.rerankers.split(",")
     # 표에 쓰는 이름: 설정까지 붙인다 (이전 512토큰·fp16 결과는 이름만 있음)
-    label = {n: f"{n} @{args.max_len}" + (f" {args.dtype}" if n in QWEN3 else "") for n in names}
+    label = {n: n if is_voyage(n) else f"{n} @{args.max_len}" + (f" {args.dtype}" if n in QWEN3 else "") for n in names}
     if out_path.exists() and not args.fresh:  # 같은 표본이면 이전에 잰 리랭커 결과를 표에 함께 싣는다
         old = json.load(open(out_path, encoding="utf-8"))
         if [tuple(x[:2]) for x in old["targets"]] == [tuple(t[:2]) for t in targets]:
@@ -175,8 +183,12 @@ def main():
     for name in names:
         rr = None
         try:  # 한 리랭커가 실패(메모리 부족, 모델 로드 실패)해도 다음 리랭커는 돈다
-            kw = {"dtype": args.dtype} if name in QWEN3 else {}
-            rr = (Qwen3LastToken if name in QWEN3 else CrossEncoder)(name, max_len=args.max_len, batch_size=args.batch, **kw)
+            if is_voyage(name):  # API: 후보 전체를 병렬로 먼저 매겨 캐시에 넣고, 아래 반복문은 캐시만 읽는다
+                rr = VoyageReranker(name)
+                rr.prefetch([(t[2], c) for c, t in zip(cands, targets)])
+            else:
+                kw = {"dtype": args.dtype} if name in QWEN3 else {}
+                rr = (Qwen3LastToken if name in QWEN3 else CrossEncoder)(name, max_len=args.max_len, batch_size=args.batch, **kw)
             out, bad = [], 0
             for c, t in tqdm(list(zip(cands, targets)), desc=label[name]):
                 s = rr.scores(t[2], c)

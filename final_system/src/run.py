@@ -77,9 +77,13 @@ def auto_name(a):
     parts = [a.retrievers.replace(",", "+")]
     if a.reranker:  # Hugging Face id(예: BAAI/bge-reranker-v2-m3)는 마지막 부분만 이름에 쓴다
         parts.append(f"rr-{a.reranker.split('/')[-1]}" + (f"-pool{a.rerank_pool}" if a.rerank_pool else ""))
-    if a.item_reranker:  # 예: ysmeta/EVE-Rerank-1.0-Legal → irr-eve30
-        alias = a.item_reranker if "/" not in a.item_reranker else a.item_reranker.split("/")[-1].split("-")[0].lower()
-        parts.append(f"irr-{alias}{a.item_cand}")
+    if a.item_reranker:  # 예: ysmeta/EVE-Rerank-1.0-Legal → irr-eve30, rerank-3 → irr-rerank3-30
+        from rerank import is_voyage
+        if is_voyage(a.item_reranker):
+            parts.append(f"irr-{a.item_reranker.replace('-', '').replace('.', '')}-{a.item_cand}")
+        else:
+            alias = a.item_reranker if "/" not in a.item_reranker else a.item_reranker.split("/")[-1].split("-")[0].lower()
+            parts.append(f"irr-{alias}{a.item_cand}")
     parts.append(f"k{a.k}" + (f"-ko{a.k_option}" if a.k_option else ""))
     parts += [flag for flag, on in (("opt", a.per_option), ("exp", a.expand), ("cite", a.cite),
                                     ("ecite", a.exp_cite), (f"st{a.statute_k}", a.statute_k)) if on]
@@ -109,7 +113,8 @@ def main():
     p.add_argument("--rerank-pool", type=int, default=0,
                    help="리랭커를 문제당 1회만: 쿼리별 후보를 모아 문제 전체 기준으로 점수 매겨 상위 N개 (0=쿼리마다 리랭크)")
     p.add_argument("--item-reranker", default=None,
-                   help="지문별 쿼리만 리랭크: Hugging Face cross-encoder id(예: ysmeta/EVE-Rerank-1.0-Legal) 또는 qwen3-0.6b/qwen3-4b")
+                   help="지문별 쿼리만 리랭크: Hugging Face cross-encoder id(예: ysmeta/EVE-Rerank-1.0-Legal), "
+                        "qwen3-0.6b/qwen3-4b 또는 MongoDB(Voyage) API rerank-3/rerank-3-lite (OpenRouter 키로 호출)")
     p.add_argument("--item-cand", type=int, default=30, help="지문별 리랭크 후보 수 (RRF 상위)")
     p.add_argument("--item-rerank-len", type=int, default=2048,
                    help="지문별 리랭커 입력 최대 토큰 (512면 원문 문장의 약 절반이 잘려 효과가 없었음)")
@@ -200,16 +205,27 @@ def main():
         from pipeline import Pipeline
         item_rr = None
         if args.item_reranker:  # 리랭커 점검(eval_rerank.py)에서 검증한 구현을 그대로 쓴다
-            from eval_rerank import CrossEncoder, Qwen3LastToken
-            from rerank import QWEN3
-            item_rr = (Qwen3LastToken if args.item_reranker in QWEN3 else CrossEncoder)(
-                args.item_reranker, max_len=args.item_rerank_len, batch_size=4)
+            from rerank import QWEN3, VoyageReranker, is_voyage
+            if is_voyage(args.item_reranker):
+                item_rr = VoyageReranker(args.item_reranker)
+            else:
+                from eval_rerank import CrossEncoder, Qwen3LastToken
+                item_rr = (Qwen3LastToken if args.item_reranker in QWEN3 else CrossEncoder)(
+                    args.item_reranker, max_len=args.item_rerank_len, batch_size=4)
         pipe = Pipeline(load_jsonl(PROC / "corpus.jsonl"), args.retrievers.split(","), args.reranker,
                         args.cand, args.k, args.per_option, args.k_option, args.cite,
                         args.exp_cite, args.statute_k, args.rerank_pool,
                         item_reranker=item_rr, item_cand=args.item_cand)
         exp = load_expansions(need, args.workers) if args.expand else {}
         pipe.prefetch([(it["question"], exp.get(it["id"])) for it in need])
+        api_rr = [r for r in (pipe.reranker, item_rr) if hasattr(r, "prefetch")]
+        if api_rr:  # API 리랭커: 리랭크할 (검색어, 후보)를 먼저 모아 병렬로 점수를 받아 둔다. 후보는 RRF 순위라 점수와 무관
+            for r in api_rr:
+                r.start_recording()
+            for it in tqdm(need, desc="collect"):
+                pipe.retrieve(it["question"], it["subject"], exp.get(it["id"]))
+            for r in api_rr:
+                r.prefetch(r.stop_recording())
         for it in tqdm(need, desc="retrieve"):
             contexts[it["id"]] = pipe.retrieve(it["question"], it["subject"], exp.get(it["id"]))
 

@@ -40,7 +40,7 @@
 | 바꾸려는 것 | 파일 | 함수·변수 |
 | --- | --- | --- |
 | 임베딩 모델 | `src/dense.py` | `MODELS` |
-| 리랭커 | `src/rerank.py` | `CROSS_ENCODERS`, `QWEN3`, `load_reranker` |
+| 리랭커 | `src/rerank.py` | `CROSS_ENCODERS`, `QWEN3`, `VoyageReranker`, `load_reranker` |
 | 검색어 구성, 순위 합치기, 리랭커 적용 방식 | `src/pipeline.py` | `queries_for`, `rrf`, `_fuse_rerank`, `retrieve` |
 | 문항을 지문으로 나누기 (조합형이면 ㄱ–ㅁ, 아니면 ①–⑤) | `src/retrieve.py` | `option_items` |
 | 지문과 선지 구조 파싱 (선지별로 각 지문이 ○인지 ×인지) | `src/agent.py` | `parse` |
@@ -112,7 +112,7 @@ python src/compare.py --dir outputs,results/ablation --base bm25+arctic-ko_k5 --
 | `--reranker X --rerank-pool N` | 문항당 한 번만: 검색어별 상위 문서를 모아 문제 전체 기준으로 정렬하고 N개만 남김 | 리랭커 호출이 적음 |
 | `--item-reranker X --item-cand 30 --item-rerank-len 2048` | 지문 검색어의 결과만 상위 30개를 다시 정렬함. 문제 전체 글·확장문 결과는 그대로 | EVE 실험에 쓴 방식. 긴 입력 가능 |
 
-- `X`에는 `rerank.py`에 등록된 이름(`bge-v2-m3`, `bge-v2-m3-ko`, `qwen3-0.6b`, `qwen3-4b`)이나 Hugging Face cross-encoder id를 씀.
+- `X`에는 `rerank.py`에 등록된 이름(`bge-v2-m3`, `bge-v2-m3-ko`, `qwen3-0.6b`, `qwen3-4b`, `rerank-3`, `rerank-3-lite`)이나 Hugging Face cross-encoder id를 씀.
 - Qwen3-Reranker는 cross-encoder가 아니라 yes/no 확률을 쓰는 방식이라 반드시 등록된 이름(`qwen3-0.6b`, `qwen3-4b`)으로 지정해야 함.
 
 ```bash
@@ -132,6 +132,28 @@ python src/eval_rerank.py --rerankers qwen3-0.6b,ysmeta/EVE-Rerank-1.0-Legal --l
 ```
 
 이 지표는 원문 문장이 있는 지문(전체의 약 32%)만 다루고 글자가 겹치는 문서에 유리함. EVE는 이 지표를 62.0 → 90.0%로 올렸지만 정답률은 84.67 → 80.89%로 떨어졌으므로, 최종 판단은 정답률로 해야 함.
+
+#### MongoDB 리랭커 (Voyage AI API)
+
+`rerank-3`, `rerank-3-lite`는 MongoDB가 인수한 Voyage AI의 리랭커로, 모델을 내려받지 않고 API로 호출함. 입력이 32K 토큰이라 긴 헌재 결정요지도 잘리지 않음. 리랭커 자체는 GPU가 필요 없지만, 후보를 만드는 arctic-ko 검색에는 여전히 GPU가 있는 편이 빠름.
+
+- **키:** 따로 발급할 필요 없이 답변 모델과 같은 `OPENROUTER_API_KEY`로 OpenRouter의 `voyageai/rerank-3`을 부름. 환경 변수 `VOYAGE_API_KEY`가 있으면 그쪽을 먼저 씀.
+  - `VOYAGE_API_KEY`는 MongoDB Atlas의 AI Model APIs 메뉴에서 만듦. 모델마다 처음 2억 토큰이 무료지만, 결제 수단을 등록하지 않으면 분당 1만 토큰까지만 허용돼 후보 30개짜리 요청(약 3만 토큰)을 보낼 수 없음.
+- **비용 (OpenRouter):** 100만 토큰당 $0.05(`rerank-3`) 또는 $0.02(`rerank-3-lite`). 판례 문서로 재 보니 글자당 약 0.79토큰임.
+  - 1단계 한 번은 지문 검색어 2,106개 × 후보 30개, 약 6,400만 토큰이라 `rerank-3` 약 $3.2, `rerank-3-lite` 약 $1.3이 리랭크에 들고, 답변 모델 비용 $0.85가 따로 듦.
+  - `eval_rerank.py --limit 150`은 약 460만 토큰이라 `rerank-3` 약 $0.23, `rerank-3-lite` 약 $0.09임.
+  - 실행이 끝나면 실제로 쓴 토큰과 비용을 출력함.
+- **점수 캐시:** 받은 점수는 `data/index/voyage_<이름>.jsonl`에 저장되고, 같은 (검색어, 문서) 쌍은 다시 요청하지 않음. 그래서 `eval_rerank.py`에서 받은 점수를 `run.py`가 그대로 쓰고, 중간에 끊겨도 다시 실행하면 이어서 돎.
+- **병렬 요청:** `run.py`는 API 리랭커일 때 리랭크할 후보를 먼저 모은 뒤 4개씩 동시에 요청함. 후보 자체는 RRF 순위로 정해지므로 결과는 하나씩 요청할 때와 같음.
+- **검색 지시문:** 기본으로 검색어 앞에 "변호사시험 지문의 정오를 판단하는 근거가 되는 판례나 법조문을 찾는다."를 붙임. 이름 끝에 `-noinst`를 붙이면(`rerank-3-noinst`) 지시문 없이 지문만 보냄.
+
+```bash
+python src/eval_rerank.py --rerankers rerank-3,rerank-3-lite --limit 150 --cand 30   # 원문 판례 상위 4위 진입률 (답변 모델 호출 없음)
+python src/run.py --retrievers bm25,arctic-ko --k 10 --k-option 4 --per-option --expand --select 12 --prompt aligned \
+    --item-reranker rerank-3   # 1단계 + MongoDB 리랭커 → bm25+arctic-ko_irr-rerank3-30_k10-ko4_opt_exp_sel12_aln
+python src/compare.py --dir outputs,results/final --base bm25+arctic-ko_k10-ko4_opt_exp_sel12_aln \
+    --runs bm25+arctic-ko_irr-rerank3-30_k10-ko4_opt_exp_sel12_aln
+```
 
 ### 답변 프롬프트 바꾸기
 
