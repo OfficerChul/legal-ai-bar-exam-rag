@@ -8,6 +8,7 @@
 import hashlib
 import json
 import os
+import random
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -100,9 +101,12 @@ class VoyageReranker:
       VOYAGE_API_KEY      MongoDB Atlas > AI Model APIs의 키(al-로 시작) → ai.mongodb.com, Voyage 대시보드 키 → api.voyageai.com.
                           모델마다 2억 토큰 무료지만, 결제 수단을 등록하지 않으면 분당 1만 토큰이라 후보 30개 요청(약 4만 토큰)도 못 보낸다.
       OPENROUTER_API_KEY  답변 모델과 같은 OpenRouter 키 → openrouter.ai의 voyageai/<모델>. 무료 토큰 없이 사용량만큼 과금.
+
+    동시 요청 수: lite는 4개, rerank-3은 2개. OpenRouter에서 rerank-3은 분당 한도가 낮아 4개씩 보내면 429가 계속 나서 멈췄음.
+    RERANK_WORKERS 환경 변수로 바꿀 수 있음.
     """
 
-    def __init__(self, name, workers=4):
+    def __init__(self, name, workers=None):
         self.name, self.model = name, name.removesuffix("-noinst")
         if os.getenv("VOYAGE_API_KEY"):
             self.key, self.via = os.getenv("VOYAGE_API_KEY"), "MongoDB"
@@ -115,8 +119,10 @@ class VoyageReranker:
         else:
             raise SystemExit("리랭커 API 키가 없습니다. OPENROUTER_API_KEY(답변 모델과 같은 키) 또는 VOYAGE_API_KEY를 넣어 주세요")
         self.instruct = "" if name.endswith("-noinst") else VOYAGE_INSTRUCT
-        self.workers, self.tokens, self.cost, self.recorded = workers, 0, 0.0, None
+        self.workers = workers or int(os.getenv("RERANK_WORKERS") or (4 if "lite" in self.model else 2))
+        self.tokens, self.cost, self.recorded, self.retries = 0, 0.0, None, 0
         self.lock = threading.Lock()
+        self.pause_until = 0.0  # 한도에 걸리면 모든 스레드가 이 시각까지 쉰다
         INDEX_DIR.mkdir(parents=True, exist_ok=True)
         self.cache_path = INDEX_DIR / f"voyage_{name}.jsonl"
         self.cache = {}
@@ -142,11 +148,13 @@ class VoyageReranker:
             body["truncation"] = True
         headers = {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"}
         err = None
-        for attempt in range(8):
+        for attempt in range(40):  # 한도가 오래 풀리지 않아도 30분 넘게 기다렸다 다시 보낸다
+            while (wait := self.pause_until - time.time()) > 0:
+                time.sleep(wait)
             try:
                 r = requests.post(self.url, headers=headers, json=body, timeout=180)
             except requests.RequestException as e:
-                err = e
+                err, retry_after = e, None
             else:
                 if r.status_code == 200:
                     j = r.json()
@@ -162,9 +170,16 @@ class VoyageReranker:
                     return out
                 if r.status_code not in (429, 500, 502, 503, 504):  # 키 오류(401)·요청 오류(400)는 재시도해도 같음
                     raise RuntimeError(f"{self.via} 리랭커 API {r.status_code}: {r.text[:300]}")
-                err = f"HTTP {r.status_code}"
-            time.sleep(min(60, 2 ** attempt))  # 분당 한도(429)에 걸리면 1, 2, 4, …초 기다렸다 다시
-        raise RuntimeError(f"{self.via} 리랭커 API 재시도 8회 실패 ({err})")
+                err, retry_after = f"HTTP {r.status_code}", r.headers.get("Retry-After")
+            try:
+                delay = min(120.0, float(retry_after))
+            except (TypeError, ValueError):
+                delay = min(60, 5 * 2 ** attempt)  # 5, 10, 20, 40, 60, 60, …초
+            delay += random.uniform(0, 3)
+            with self.lock:  # 분당 한도는 키 전체에 걸리므로 다른 스레드도 같이 쉬게 한다
+                self.pause_until = max(self.pause_until, time.time() + delay)
+                self.retries += 1
+        raise RuntimeError(f"{self.via} 리랭커 API 재시도 40회 실패 ({err})")
 
     def _fill(self, query, docs):
         texts = [doc_text(d) for d in docs]
@@ -200,11 +215,13 @@ class VoyageReranker:
         """(검색어, 후보 문서) 목록의 점수를 병렬로 받아 캐시에 넣는다. 순서대로 부르면 문항 450개에 1시간 넘게 걸림."""
         from tqdm import tqdm
         todo = [(q, d) for q, d in jobs if any(self._key(q, doc_text(x)) not in self.cache for x in d)]
-        print(f"[{self.name}] 리랭크 요청 {len(jobs)}건 중 캐시에 없는 {len(todo)}건을 {self.via} API로 보냄", flush=True)
+        print(f"[{self.name}] 리랭크 요청 {len(jobs)}건 중 캐시에 없는 {len(todo)}건을 {self.via} API로 보냄"
+              f" (동시 {self.workers}개)", flush=True)
         if todo:
             with ThreadPoolExecutor(self.workers) as ex:
                 list(tqdm(ex.map(lambda j: self._fill(*j), todo), total=len(todo), desc=self.name))
-        print(f"[{self.name}] 이번에 쓴 토큰 {self.tokens:,}" + (f", 비용 ${self.cost:.4f}" if self.cost else ""), flush=True)
+        print(f"[{self.name}] 이번에 쓴 토큰 {self.tokens:,}" + (f", 비용 ${self.cost:.4f}" if self.cost else "")
+              + (f", 한도·서버 오류로 다시 보낸 횟수 {self.retries}" if self.retries else ""), flush=True)
 
 
 def load_reranker(name):
