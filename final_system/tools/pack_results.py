@@ -43,6 +43,12 @@ ABLATION = [
     "bm25+arctic-ko_irr-eve30_k10-ko4_opt_exp_sel12_aln",
     "bm25+arctic-ko_irr-eve30_k10-ko4_opt_exp_sel12_aln_refs_sf70_rt",
     "bm25+arctic-ko_irr-eve30_k10-ko4_opt_exp_sel12_aln_refs_sf70_rt_fc",
+    # MongoDB(Voyage AI) 리랭커 (지문별 쿼리만, API)
+    "bm25+arctic-ko_irr-rerank3lite-30_k10-ko4_opt_exp_sel12_aln",
+    "bm25+arctic-ko_irr-rerank3-30_k10-ko4_opt_exp_sel12_aln",
+    "bm25+arctic-ko_irr-rerank3-30_k10-ko4_opt_exp_sel12_aln_refs_sf70_rt",
+    "bm25+arctic-ko_irr-rerank3-30_k10-ko4_opt_exp_sel12_aln_refs_sf70_rt_fc",
+    "bm25+arctic-ko_irr-rerank3-30_k10-ko4_opt_exp_sel12_aln_refs_sf70_rt_fc_vote4",
     # 판결 이유 문단 보강
     f"{S1}_refs_sf70_rt_fc_vote4_rb70_all", f"{S1}_refs_sf70_rt_fc_vote4_rb70q_all",
 ]

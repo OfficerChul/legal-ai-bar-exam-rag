@@ -140,21 +140,40 @@ python src/eval_rerank.py --rerankers qwen3-0.6b,ysmeta/EVE-Rerank-1.0-Legal --l
 - **키:** 따로 발급할 필요 없이 답변 모델과 같은 `OPENROUTER_API_KEY`로 OpenRouter의 `voyageai/rerank-3`을 부름. 환경 변수 `VOYAGE_API_KEY`가 있으면 그쪽을 먼저 씀.
   - `VOYAGE_API_KEY`는 MongoDB Atlas의 AI Model APIs 메뉴에서 만듦. 모델마다 처음 2억 토큰이 무료지만, 결제 수단을 등록하지 않으면 분당 1만 토큰까지만 허용돼 후보 30개짜리 요청(약 3만 토큰)을 보낼 수 없음.
 - **비용 (OpenRouter):** 100만 토큰당 $0.05(`rerank-3`) 또는 $0.02(`rerank-3-lite`). 판례 문서로 재 보니 글자당 약 0.79토큰임.
-  - 1단계 한 번은 지문 검색어 2,106개 × 후보 30개, 약 6,400만 토큰이라 `rerank-3` 약 $3.2, `rerank-3-lite` 약 $1.3이 리랭크에 들고, 답변 모델 비용 $0.85가 따로 듦.
+  - 1단계 한 번은 지문 검색어 2,106개 × 후보 30개로, 실제로 약 5,400만 토큰이 들었음. 리랭크 비용은 `rerank-3` 약 $2.7, `rerank-3-lite` $1.09이고, 답변 모델 비용 약 $0.8이 따로 듦.
+  - rerank-3에 2–4단계까지 얹으면 답변 모델 비용이 $0.91 더 듦(2단계 $0.22, 3단계 $0.17, 4단계 $0.53). 2단계의 리랭크는 1단계 점수를 다시 써서 비용이 들지 않음.
   - `eval_rerank.py --limit 150`은 약 460만 토큰이라 `rerank-3` 약 $0.23, `rerank-3-lite` 약 $0.09임.
   - 실행이 끝나면 실제로 쓴 토큰과 비용을 출력함.
 - **점수 캐시:** 받은 점수는 `data/index/voyage_<이름>.jsonl`에 저장되고, 같은 (검색어, 문서) 쌍은 다시 요청하지 않음. 그래서 `eval_rerank.py`에서 받은 점수를 `run.py`가 그대로 쓰고, 중간에 끊겨도 다시 실행하면 이어서 돎.
 - **병렬 요청:** `run.py`는 API 리랭커일 때 리랭크할 후보를 먼저 모은 뒤 lite는 4개씩, rerank-3은 2개씩 동시에 요청함(`RERANK_WORKERS` 환경 변수로 조정). 후보 자체는 RRF 순위로 정해지므로 결과는 하나씩 요청할 때와 같음.
-- **요청 한도:** OpenRouter에서 rerank-3은 4개씩 보내면 429(요청 한도 초과)가 계속 나서 멈췄음. 그래서 429가 나면 모든 요청이 함께 쉬었다가 다시 보내고, 한 요청을 최대 40번까지 다시 보냄.
+- **요청 한도:** OpenRouter에서 rerank-3은 4개씩 보내면 429(요청 한도 초과)가 계속 나서 멈췄음. 그래서 429가 나면 모든 요청이 함께 쉬었다가 다시 보내고, 한 요청을 최대 40번까지 다시 보냄. 2개씩 보내도록 고친 뒤에는 1단계 전체에서 다시 보낸 횟수가 4번뿐이었음.
 - **검색 지시문:** 기본으로 검색어 앞에 "변호사시험 지문의 정오를 판단하는 근거가 되는 판례나 법조문을 찾는다."를 붙임. 이름 끝에 `-noinst`를 붙이면(`rerank-3-noinst`) 지시문 없이 지문만 보냄.
 
 ```bash
 python src/eval_rerank.py --rerankers rerank-3,rerank-3-lite --limit 150 --cand 30   # 원문 판례 상위 4위 진입률 (답변 모델 호출 없음)
 python src/run.py --retrievers bm25,arctic-ko --k 10 --k-option 4 --per-option --expand --select 12 --prompt aligned \
     --item-reranker rerank-3   # 1단계 + MongoDB 리랭커 → bm25+arctic-ko_irr-rerank3-30_k10-ko4_opt_exp_sel12_aln
-python src/compare.py --dir outputs,results/final --base bm25+arctic-ko_k10-ko4_opt_exp_sel12_aln \
-    --runs bm25+arctic-ko_irr-rerank3-30_k10-ko4_opt_exp_sel12_aln
+python src/compare.py --dir outputs,results/final,results/ablation --base bm25+arctic-ko_k10-ko4_opt_exp_sel12_aln \
+    --runs bm25+arctic-ko_irr-rerank3-30_k10-ko4_opt_exp_sel12_aln,bm25+arctic-ko_irr-rerank3lite-30_k10-ko4_opt_exp_sel12_aln
+python src/compare.py --dir outputs,results/final,results/ablation --base bm25+arctic-ko_k10-ko4_opt_exp_sel12_aln_refs_sf70_rt_fc_vote4 \
+    --runs bm25+arctic-ko_irr-rerank3-30_k10-ko4_opt_exp_sel12_aln_refs_sf70_rt_fc_vote4
 ```
+
+**결과 (2026-11-13, 결과 파일은 `results/ablation`)**
+
+원문 판례가 지문별 상위 4위 안에 드는 비율(`eval_rerank.py`, 지문 150개)은 RRF 62.0%에서 `rerank-3` 84.0%, `rerank-3-lite` 80.7%로 올랐음. 하지만 정답률은 오르지 않았음. 아래 표는 `rerank-3`에 2–4단계까지 얹어 리랭커 없는 최종 시스템과 단계별로 비교한 것임(450문항).
+
+| 단계 | 리랭커 없음 | `rerank-3` | 이김 : 짐 | p |
+| --- | --- | --- | --- | --- |
+| 1단계 | 84.67 | 84.00 | 32 : 35 | 0.807 |
+| 2단계 | 85.33 | 84.44 | 29 : 33 | 0.704 |
+| 3단계 | 86.00 | 84.44 | 26 : 33 | 0.435 |
+| 4단계 (최종) | 86.44 | 85.56 | 25 : 29 | 0.683 |
+
+- **과목별 (4단계):** 공법 85.8 → 84.2, 형사법 88.3 → 85.8, 민사법 85.7 → 86.2.
+- **dev·test:** dev(2024–25년)는 87.00 → 84.33으로 떨어지고 test(2026년)는 85.33 → 88.00으로 올라 방향이 엇갈림. 모든 단계에서 차이가 같은 설정을 다시 돌릴 때의 흔들림(약 ±2%p) 안에 있음.
+- **`rerank-3-lite`:** 1단계만 돌렸음. 82.22%(31 : 42, p=0.242)로 기준보다 낮고, 형사법이 85.0 → 77.5로 가장 많이 떨어짐. `rerank-3`과 직접 비교하면 32 : 24(p=0.350)로 유의한 차이가 없음.
+- **결론:** EVE와 같은 양상으로, 검색 지표는 크게 오르지만 정답률은 오르지 않음. 그래서 최종 시스템에 넣지 않음.
 
 ### 답변 프롬프트 바꾸기
 
