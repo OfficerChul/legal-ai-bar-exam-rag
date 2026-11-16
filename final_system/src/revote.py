@@ -7,6 +7,7 @@
 - 2단계로 다시 푼 문항(routed)은 참조조문 + 원문 문서 1순위 + 원문 대조표까지 그대로 재현한다
 - 1단계 문항은 지문별 자료 표시(context_tags)가 없으면 같은 검색 옵션으로 복원한다 (표시를 빼면 정확도가 떨어졌음)
 - 표본은 하나 끝날 때마다 <결과>_vote.samples.jsonl에 저장한다. 끊기면 같은 명령으로 이어서 푼다
+  답변 전문과 자료 목록도 함께 저장해, 지문 단위로 다시 모으는 실험(item_vote.py)에 쓴다
 
   python src/revote.py --from bm25+arctic-ko_k10-ko4_opt_exp_sel12_aln_refs_sf70_rt_fc
 """
@@ -97,15 +98,16 @@ def main():
 
     def one(i):
         q, ctx, note, refs = jobs[i]
-        pred, _, usage = ask(q, ctx, temperature=args.temp, style="aligned", note=note, refs=refs)
-        return i, pred, usage
+        pred, text, usage = ask(q, ctx, temperature=args.temp, style="aligned", note=note, refs=refs)
+        return i, pred, text, usage
 
     with ThreadPoolExecutor(args.workers) as ex, open(cache, "a", encoding="utf-8") as f:
         futures = [ex.submit(one, i) for i in todo]
         for fut in tqdm(as_completed(futures), total=len(futures), desc="resample"):
-            i, pred, usage = fut.result()
+            i, pred, text, usage = fut.result()
             samples.setdefault(i, []).append((pred, usage))
-            f.write(json.dumps({"id": i, "pred": pred, "usage": usage}, ensure_ascii=False) + "\n")
+            row = {"id": i, "pred": pred, "usage": usage, "response": text, "contexts": [d["id"] for d in jobs[i][1]]}
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
             f.flush()
 
     results = []
