@@ -8,11 +8,13 @@
 - 1단계 문항은 지문별 자료 표시(context_tags)가 없으면 같은 검색 옵션으로 복원한다 (표시를 빼면 정확도가 떨어졌음)
 - 표본은 하나 끝날 때마다 <결과>_vote.samples.jsonl에 저장한다. 끊기면 같은 명령으로 이어서 푼다
   답변 전문과 자료 목록도 함께 저장해, 지문 단위로 다시 모으는 실험(item_vote.py)에 쓴다
+- 저장된 표본이 --n개보다 많으면(예: --n 8로 뽑은 표본을 --n 4로 다시 쓸 때) 문항 id로 고정한 무작위 n개를 쓴다 (pick 참고)
 
   python src/revote.py --from bm25+arctic-ko_k10-ko4_opt_exp_sel12_aln_refs_sf70_rt_fc
 """
 import argparse
 import json
+import random
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -38,6 +40,17 @@ def cost_of(u):
 def reasoning_tokens(r):
     u = r.get("usage") or {}
     return (u.get("completion_tokens_details") or {}).get("reasoning_tokens") or u.get("completion_tokens") or 0
+
+
+def pick(got, n, key):
+    """저장된 표본 중 n개를 고른다.
+
+    표본 파일에는 표본이 끝난 순서대로 쌓여서, 추론이 짧게 끝난(더 자주 맞는) 표본이 앞에 몰린다.
+    표본 8개로 확인했을 때 먼저 끝난 표본은 74%, 마지막 두 표본은 64%가 맞았고, 앞 4개로 투표하면 88.00%,
+    뒤 4개로 하면 86.22%, 8개 중 4개를 고르는 70가지 평균은 86.68%였다. 그래서 앞에서 자르지 않고
+    문항 id로 고정한 무작위 n개를 쓴다 (실행마다 같은 표본이 뽑힘).
+    """
+    return list(got) if len(got) <= n else random.Random(key).sample(list(got), n)
 
 
 def main():
@@ -115,7 +128,7 @@ def main():
         if r["id"] not in jobs:
             results.append(r)
             continue
-        got = samples[r["id"]][:args.n]
+        got = pick(samples[r["id"]], args.n, r["id"])
         preds = [r["pred"]] + [x for x, _ in got]
         top = Counter(x for x in preds if x).most_common()
         new = r["pred"] if not top or (len(top) > 1 and top[0][1] == top[1][1]) else top[0][0]

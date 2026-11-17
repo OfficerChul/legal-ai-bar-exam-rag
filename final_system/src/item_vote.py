@@ -12,8 +12,11 @@ revote.py는 표본마다 고른 선지 번호로 다수결한다. 조합형 문
 답변 전문을 저장하기 전의 표본 파일로는 돌릴 수 없다.
 
   python src/revote.py --from <3단계 결과> --n 8      # 표본 8개 (답변 전문 포함)
-  python src/item_vote.py --from <3단계 결과> --n 4   # 앞의 4개만 써서 지금 설정과 같은 조건으로 비교
-  python src/item_vote.py --from <3단계 결과> --n 8
+  python src/item_vote.py --from <3단계 결과> --n 8   # 표본 8개 전부
+  python src/item_vote.py --from <3단계 결과> --n 4   # 지금 설정과 같은 표 수. 8개 중 4개는 revote.pick과 같은 규칙으로 고름
+
+결과 (2026-11-17, 표본 8개): ovote 87.11 / ivote 87.33 / cvote 87.11%. ivote·cvote가 ovote와 답이 다른 문항은
+133개 중 3–5개뿐이라 채택하지 않음.
 """
 import argparse
 import json
@@ -23,6 +26,7 @@ from pathlib import Path
 
 from agent import parse
 from diagnose import gold_truth
+from revote import pick
 from verify import blocks, check_item
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -94,7 +98,7 @@ def main():
     results = {"ovote": [], "ivote": [], "cvote": []}
     picked = 0
     for r in run:
-        got = samples.get(r["id"], [])[:args.n]
+        got = pick(samples.get(r["id"], []), args.n, r["id"])
         parsed = parse(r["question"])
         if len(got) < args.n or not parsed or r["answer"] not in parsed["choices"]:
             for k in results:
