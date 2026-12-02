@@ -25,6 +25,7 @@ from collections import Counter
 from pathlib import Path
 
 from agent import parse
+from corpus import check_from, load_corpus
 from diagnose import gold_truth
 from revote import pick
 from verify import blocks, check_item
@@ -87,13 +88,14 @@ def main():
     p.add_argument("--n", type=int, default=4, help="문항당 쓸 표본 수 (원래 답 + n개)")
     args = p.parse_args()
 
+    args.src = check_from(args.src)
     run = load_jsonl(ROOT / "outputs" / f"{args.src}.jsonl")
     samples = {}
     for s in load_jsonl(ROOT / "outputs" / f"{args.src}_vote.samples.jsonl"):
         if "response" not in s:
             raise SystemExit("표본 파일에 답변 전문이 없음 → 답변을 저장하도록 고친 revote.py로 새 outputs 폴더에서 다시 뽑을 것")
         samples.setdefault(s["id"], []).append(s)
-    corpus = {d["id"]: d for d in load_jsonl(ROOT / "data" / "processed" / "corpus.jsonl")}
+    corpus = {d["id"]: d for d in load_corpus()}
 
     results = {"ovote": [], "ivote": [], "cvote": []}
     picked = 0
