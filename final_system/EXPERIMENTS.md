@@ -210,6 +210,10 @@ python src/compare.py --dir outputs,results/final,results/ablation --base bm25+a
   - 기본 `corpus.jsonl`은 옵션 없이 실행할 때만 다시 쓰이고 내용도 전과 같음. `CORPUS`를 비우면 모든 것이 지금과 똑같음.
   - 변형 코퍼스는 BM25 토큰(`bm25_tokens_<태그>_<해시>.pkl`), 문서 임베딩(`data/index/<모델>_512_<문서 수>_<태그>_<해시>.npy`), 2단계 원문 찾기(`item_sources_<태그>.jsonl`)를 따로 만듦. 해시는 본문 기준이라 `opinions.py`를 고치면 캐시가 저절로 새로 만들어짐. 지울 파일 없음.
   - 결과 이름 앞에 `c-<태그>_`가 붙음. `factcheck.py`·`revote.py --from`이나 `run.py --route-from`에 다른 코퍼스의 결과를 주면 멈춤(문서 id가 겹쳐서 섞이면 오류 없이 다른 본문이 붙기 때문). `c-`로 시작하지 않는 이름을 주면 `c-<태그>_`를 자동으로 붙이므로 README의 `S1`을 그대로 써도 됨.
+  - 태그는 `prepare.py`가 옵션에서 정함(`corpus_tag`): `maj-` + 켠 과목(`pub`·`adm`·`const`, `crim`, `civ`를 `+`로) + `_dedup` + `_creason`. 예: `--majority-only 형사법,민사법` → `maj-crim+civ`. 마지막 줄에 `CORPUS=<태그> python src/run.py ...`를 출력함.
+  - `CORPUS`는 `src/corpus.py`가 import될 때 한 번 읽음. 그래서 모든 스크립트에 같은 값이 가야 하고, 셸에서는 `export CORPUS=<태그>`를 한 번 하거나 명령마다 앞에 붙임. Colab에서는 `os.environ['CORPUS'] = '<태그>'`(또는 `%env CORPUS=<태그>`)로 지정해야 `!python`에 전달됨.
+  - 새 스크립트가 코퍼스를 읽을 때는 `corpus.jsonl`을 직접 열지 말고 `corpus.load_corpus()`, 원문 찾기 결과는 `corpus.item_sources_path()`, 이전 결과 이름은 `corpus.check_from()`을 씀.
+  - 지금까지의 결과(1–4단계, `maj-civ` 84.22 / `maj-pub+crim+civ` 83.78 / `maj-const` 81.33, 같은 시기 기본 코퍼스 재실행 84.89)는 README의 [다수의견 필터](README.md#다수의견-필터-변형-코퍼스) 표 참고.
   - 참고 수치(2026-11 데이터): 다수의견 필터로 바뀌는 판결 362건(형사 143건 포함), 법정의견 필터로 바뀌는 헌재 결정 1,531건. 중복 헌재 결정 39건은 모두 결정요지가 없는 쪽이라, 결정요지만 쓰는 지금 코퍼스에서는 `--dedupe-const`가 결과를 바꾸지 않음. `--const-reasons`는 이유 문단 약 7만 개를 더해 문서 임베딩 시간이 2배 이상 늘어남.
 
 ## 5. 1단계를 바꾼 뒤 2–4단계 얹기
@@ -223,6 +227,8 @@ python src/revote.py --from ${S1}_refs_sf70_rt_fc                 # 4단계 → 
 ```
 
 `factcheck.py`와 `revote.py`는 근거 정렬 프롬프트(`--prompt aligned`) 형식의 답변을 전제로 함.
+
+변형 코퍼스(`CORPUS=<태그>`)로 1단계를 돌렸다면 2–4단계도 같은 `CORPUS`로 실행함. 위 명령의 `$S1`은 `c-` 없이 그대로 써도 `c-<태그>_`가 자동으로 붙음.
 
 ## 6. 결과 비교
 
@@ -239,7 +245,7 @@ python src/compare.py --dir results/ablation --base bm25_k5 --md                
 - 4단계처럼 temperature를 올려 여러 번 푸는 실험은 표본을 어떻게 고르느냐에 따라 결과가 달라짐. 표본 파일은 끝난 순서대로 쌓여 앞쪽에 잘 맞는 표본이 몰리므로, 앞에서 n개를 자르지 말 것(`revote.pick` 참고).
 - 설정은 dev로 고르고 test는 보고에만 씀.
 - 1단계를 기준으로 비교할 때는 `--base bm25+arctic-ko_k10-ko4_opt_exp_sel12_aln`(`results/final`에 있음). `--runs`를 빼면 폴더의 모든 실행이 표에 나옴.
-- `report.py`는 최종 시스템의 실행 이름이 고정돼 있어 4단계 표 전용. 새 실험 비교는 `compare.py`로 함.
+- `report.py`는 최종 시스템의 실행 이름이 고정돼 있어 4단계 표 전용. 변형 코퍼스로 4단계를 돌린 결과는 `CORPUS=<태그> python src/report.py`로 봄(기본 폴더가 `outputs`로 바뀜). 새 실험 비교는 `compare.py`로 함.
 
 ## 7. 비용과 시간
 
@@ -271,6 +277,13 @@ for d in ['outputs', 'data/index']:
 ```
 
 그다음 노트북 2번의 데이터 준비 셀과 3번의 API 키 셀을 실행하고, 원하는 `run.py` 명령을 실행함. GPU 런타임은 임베딩 검색이나 리랭커를 쓸 때만 필요함(BM25만 쓰면 CPU로 충분).
+
+변형 코퍼스로 돌릴 때는 데이터 준비 셀 다음에 아래 셀을 넣음. `data/processed`는 Drive에 연결되지 않으므로 런타임이 바뀔 때마다 `prepare.py`(약 3분)와 BM25 토큰(약 10분)을 다시 만듦. 문서 임베딩은 `data/index`라 Drive에 남음.
+
+```python
+!python src/prepare.py --majority-only 형사법,민사법
+os.environ['CORPUS'] = 'maj-crim+civ'     # 파이썬 변수가 아니라 환경변수로 줘야 !python에 전달됨
+```
 
 ## 9. 결과 공유
 

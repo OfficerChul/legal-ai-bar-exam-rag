@@ -11,6 +11,7 @@
 - 설정은 주로 dev(2024–25년 300문항)로 골랐음. 다만 2–4단계를 넣을지는 dev와 test(2026년 150문항)를 함께 보고 정했고, 4단계 대상 비율(30%)도 450문항 전체의 추론 길이 분석으로 정해서, test가 완전히 독립된 확인값은 아님.
 - 위 두 줄은 `results/final`, 재실행은 `results/rerun`에 저장된 실행 결과임. 같은 설정이라도 API 응답이 매번 조금씩 달라 정확도가 흔들림(아래 [재실행과 잡음](#재실행과-잡음)).
 - 임베딩 모델·리랭커·프롬프트 등을 바꿔 실험하는 방법은 [EXPERIMENTS.md](EXPERIMENTS.md) 참고.
+- 판례에서 반대·별개의견을 빼고 다수의견만 남긴 코퍼스로 돌리는 방법은 아래 [다수의견 필터](#다수의견-필터-변형-코퍼스) 참고. 기본 실행에는 영향 없음.
 
 ![accuracy](docs/accuracy_progression.png)
 
@@ -204,6 +205,60 @@ python src/revote.py --from ${S1}_refs_sf70_rt_fc                # 4단계
 - 같은 설정 2번만 보면 84.67%와 82.22%로 2.4%p 차이. 보기·선지 검색어당 문서 수만 3·5·7·9·12개로 바꾼 5번(재실행 대비 모두 p ≥ 0.35)을 더하면 7번 평균 82.00%, 표준편차 1.39%p, 범위 80.44–84.67%. 이 범위는 문서 수가 효과 없다는 가정을 깐 추정임. 저장된 1단계 84.67%는 이 범위의 맨 위.
 - 그래서 1단계 ablation에서 2–3%p 안쪽의 차이는 잡음일 수 있다고 보고, 저장된 1단계와 재실행 둘 다와 비교함.
 
+## 다수의견 필터 (변형 코퍼스)
+
+전원합의체 판결 요지에는 다수의견과 함께 반대·별개·보충의견이 섞여 있고, 헌재 결정요지에도 법정의견이 아닌 재판관 의견이 들어 있음. 검색이 이 부분을 가져오면 모델이 소수의견을 판례 결론으로 착각할 수 있음. 기본 시스템은 이 부분에 "【판례 결론 아님】" 표시만 붙이는데, 다수의견 필터는 코퍼스를 만들 때부터 이 부분을 지움(`src/opinions.py`, legalAI 레포에서 옮겨 옴).
+
+- 대법원 판결: 반대·별개·보충·소수의견 표시가 붙은 부분을 지우고 다수의견만 남김. 의견 표시가 없는 판결은 그대로.
+- 헌재 결정: 주문과 맞는 의견(법정의견)만 남김.
+- 과목별로 켬. 공법 = 대법원 행정 판결 + 헌재 결정이고, `헌재`·`행정`만 따로 켤 수도 있음.
+- 바뀌는 문서: 대법원 판결 362건(형사 143건 포함), 헌재 결정 1,531건(2026-11 데이터 기준).
+
+### 실행
+
+1. `prepare.py`에 옵션을 줘서 변형 코퍼스를 만듦. 기본 `corpus.jsonl`은 건드리지 않고 `data/processed/corpus_<태그>.jsonl`을 새로 씀(약 3분).
+2. 이후 모든 명령 앞에 환경변수 `CORPUS=<태그>`를 붙임.
+
+```bash
+python src/prepare.py --majority-only 형사법,민사법       # → data/processed/corpus_maj-crim+civ.jsonl, 태그 maj-crim+civ
+CORPUS=maj-crim+civ bash run_final.sh                     # 1–4단계 전체 (기본과 같은 명령, 비용·시간도 같음)
+CORPUS=maj-crim+civ python src/report.py                  # 단계별 표 (outputs/c-maj-crim+civ_… 를 읽음)
+```
+
+**태그.** `prepare.py`가 옵션에서 자동으로 정하고 마지막 줄에 출력함.
+
+| `prepare.py` 옵션 | 태그 (`CORPUS` 값) |
+| --- | --- |
+| (없음) | 비움 = 기본 코퍼스 |
+| `--majority-only 민사법` | `maj-civ` |
+| `--majority-only 형사법,민사법` | `maj-crim+civ` |
+| `--majority-only 공법,형사법,민사법` | `maj-pub+crim+civ` |
+| `--majority-only 헌재` / `행정` | `maj-const` / `maj-adm` |
+| `--dedupe-const`, `--const-reasons`를 더하면 | 뒤에 `_dedup`, `_creason` |
+
+**`CORPUS` 환경변수가 바꾸는 것** (`src/corpus.py`)
+
+- 비우거나 주지 않으면 지금까지와 완전히 같음(코퍼스, 캐시, 결과 이름 모두).
+- 주면 모든 스크립트(`run.py`, `factcheck.py`, `revote.py`, `report.py`, `verify.py` 등)가 `corpus_<태그>.jsonl`을 읽음. 파일이 없으면 `prepare.py`를 먼저 돌리라는 메시지를 내고 멈춤.
+- 결과 이름 앞에 `c-<태그>_`가 붙음. 예: `outputs/c-maj-crim+civ_bm25+arctic-ko_k10-ko4_opt_exp_sel12_aln.jsonl`. 기본 코퍼스 결과와 섞이지 않음.
+- BM25 토큰·문서 임베딩·원문 찾기 결과도 태그별로 따로 만듦. 처음 실행 때 BM25 토큰(약 10분)과 arctic-ko 문서 임베딩(T4 20–40분)이 더 걸림.
+- `--from`·`--route-from`에는 위 실행 예시처럼 `c-` 없는 이름을 그대로 주면 됨(`c-<태그>_`를 자동으로 붙임). 다른 코퍼스의 결과를 주면 멈춤.
+- Colab 노트북에서는 `os.environ['CORPUS'] = 'maj-crim+civ'`로 지정해야 `!python` 명령에 전달됨. 파이썬 변수 `CORPUS = ...`만 만들면 적용되지 않음.
+
+### 결과
+
+1–4단계 전체를 각 코퍼스로 한 번씩 돌린 결과(`outputs/`, 2026-12). 비교 기준은 같은 시기에 기본 코퍼스로 다시 돌린 실행(`outputs/`)임. `results/final`(86.44)·`results/rerun`(85.78)과는 [재실행과 잡음](#재실행과-잡음)에서 본 흔들림만큼 차이가 남.
+
+| 코퍼스 (`CORPUS`) | 1단계 | 4단계 (최종) | 공법 / 형사법 / 민사법 | dev | test |
+| --- | --- | --- | --- | --- | --- |
+| 기본 (비움), 재실행 | 83.11 | **84.89** | 83.3 / 85.0 / 85.7 | 84.33 | 86.00 |
+| `maj-civ` | 82.44 | 84.22 | 84.2 / 85.0 / 83.8 | 84.67 | 83.33 |
+| `maj-pub+crim+civ` | 82.22 | 83.78 | 79.2 / 85.0 / 85.7 | 83.00 | 85.33 |
+| `maj-const` | 79.56 | 81.33 | 80.8 / 82.5 / 81.0 | 81.00 | 82.00 |
+
+- 아직 기본 코퍼스보다 나은 변형은 없음. `maj-civ`, `maj-pub+crim+civ`는 재실행 흔들림(±2%p) 안이고, `maj-const`(헌재만)는 3.56%p 낮음.
+- 비용은 기본과 같음(1–4단계 약 $1.7).
+
 ## Ablation
 
 결과 파일은 모두 `results/`에 있음(`.jsonl.gz`, 문항별 자료·답안 포함).
@@ -307,6 +362,7 @@ src/        prepare(데이터 변환, 변형 코퍼스 옵션), opinions(다수�
             rerank, eval_rerank, reasons, reason_boost, item_vote: 채택하지 않은 실험
 results/    final(B0, 1–4단계), rerun(1–4단계 재실행), vote(4단계 표본·투표 방식 비교), ablation (.jsonl.gz)
 data/processed/  expansions.jsonl(쿼리 확장문), item_sources.jsonl(보기·선지별 원문 찾기 결과)
+                 corpus_<태그>.jsonl 등 <태그>가 붙은 파일: 변형 코퍼스와 그 캐시 (prepare.py 옵션으로 생성)
 tools/pack_results.py   outputs/의 실행 결과를 results/로 압축
 tools/vote_scope.py     4단계 표 수·투표 범위 비교 (저장된 표본으로, 무료)
 docs/       실험 기록, 그림

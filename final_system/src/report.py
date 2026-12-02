@@ -2,6 +2,7 @@
 
   python src/report.py                    # 저장된 결과(results/final)로
   python src/report.py --dir outputs      # 다시 돌린 결과(outputs)로
+  CORPUS=<태그> python src/report.py      # 변형 코퍼스 결과(outputs/c-<태그>_…)로. 저장된 결과에는 없으므로 기본 폴더가 outputs
 
 1) 단계별 정확도: 전체 / 과목별 / dev(2024–25) / test(2026) / 직전 단계 대비 고침:망침(McNemar p) / 추가 비용
 2) 4단계 다수결 분석: 5표가 얼마나 일치했는지와 그때의 정확도
@@ -14,8 +15,10 @@ from collections import Counter
 from math import comb
 from pathlib import Path
 
+from corpus import TAG, name_prefix
+
 ROOT = Path(__file__).resolve().parent.parent
-S1 = "bm25+arctic-ko_k10-ko4_opt_exp_sel12_aln"
+S1 = name_prefix() + "bm25+arctic-ko_k10-ko4_opt_exp_sel12_aln"
 STAGES = [
     ("검색 없음 (B0)", "b0"),
     ("1단계: 검색·문서 선택·근거 정렬", S1),
@@ -72,12 +75,15 @@ def table(head, rows):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--dir", default="results/final", help="결과 폴더 (.jsonl 또는 .jsonl.gz)")
+    p.add_argument("--dir", default="outputs" if TAG else "results/final",
+                   help="결과 폴더 (.jsonl 또는 .jsonl.gz). 기본 results/final, CORPUS=<태그>면 outputs")
     args = p.parse_args()
     folder = ROOT / args.dir
 
     runs = [(label, name, load(folder, name)) for label, name in STAGES]
-    print(f"## 1. 단계별 정확도 ({args.dir})\n")
+    if TAG and runs[0][2] is None:  # B0는 코퍼스를 안 쓰지만 CORPUS를 준 채 돌리면 c-<태그>_b0로 저장된다
+        runs[0] = (*runs[0][:2], load(folder, name_prefix() + "b0"))
+    print(f"## 1. 단계별 정확도 ({args.dir}{f', CORPUS={TAG}' if TAG else ''})\n")
     rows, prev, total = [], None, 0.0
     for i, (label, name, rs) in enumerate(runs):
         if rs is None:
